@@ -10,6 +10,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from auth import CurrentUser, get_current_user, require_admin, router as auth_router
 from database import get_session
 from models import (
     AuditLog, DiscrepancyApproval, Document, DocumentLine, Measurement,
@@ -17,6 +18,7 @@ from models import (
 )
 
 app = FastAPI(title="NeftBaza Pro API")
+app.include_router(auth_router)
 
 # TTN massasi va hisoblangan massa orasidagi ruxsat etilgan farq, %.
 # Bundan katta farqli hujjat administrator tasdig'isiz provodka qilinmaydi.
@@ -80,7 +82,8 @@ async def health(session: AsyncSession = Depends(get_session)):
 
 
 @app.get("/tanks", response_model=list[TankOut])
-async def list_tanks(session: AsyncSession = Depends(get_session)):
+async def list_tanks(session: AsyncSession = Depends(get_session),
+                     user: CurrentUser = Depends(get_current_user)):
     """Rezervuarlar ro'yxati va har birining joriy qoldig'i (ledger'dagi oxirgi yozuv)."""
     latest_balance = (
         select(MovementLedger.balance_after_kg)
@@ -110,6 +113,7 @@ async def tank_volume(
     tank_id: int,
     level_mm: int = Query(ge=0, description="O'lchangan sath, mm"),
     session: AsyncSession = Depends(get_session),
+    user: CurrentUser = Depends(get_current_user),
 ):
     """Kalibrovka jadvali bo'yicha sathdan hajmni hisoblash (bazadagi calc_volume_l funksiyasi)."""
     volume = await session.scalar(select(func.neftbaza.calc_volume_l(tank_id, level_mm)))
@@ -199,7 +203,8 @@ async def write_ledger(session: AsyncSession, doc: Document,
 
 @app.post("/documents/{document_id}/post", response_model=PostingOut,
           responses={202: {"description": "Tafovut chegaradan oshdi — administrator tasdig'i kutilmoqda"}})
-async def post_document(document_id: int, session: AsyncSession = Depends(get_session)):
+async def post_document(document_id: int, session: AsyncSession = Depends(get_session),
+                        user: CurrentUser = Depends(get_current_user)):
     """Qoralama hujjatni provodka qilish: har bir qator Movement Ledger'ga yoziladi.
 
     Agar TTN va hisoblangan massa orasidagi farq chegaradan oshsa, provodka qilinmaydi:
@@ -313,7 +318,8 @@ THREE_PLACES = Decimal("0.001")
 
 
 @app.post("/documents", response_model=DocumentOut, status_code=201)
-async def create_document(data: DocumentIn, session: AsyncSession = Depends(get_session)):
+async def create_document(data: DocumentIn, session: AsyncSession = Depends(get_session),
+                          user: CurrentUser = Depends(get_current_user)):
     """Kirim yoki chiqim hujjatini zamerlar asosida yaratish (holati: draft).
 
     Hajm kalibrovka jadvalidan, massa esa hajm × zichlik formulasi bilan hisoblanadi.
@@ -347,8 +353,7 @@ async def create_document(data: DocumentIn, session: AsyncSession = Depends(get_
             if shift is None:
                 raise HTTPException(409, "Neftbazada ochiq smena yo'q. Avval smenani oching")
 
-            # 3) Hujjatning o'zi. Avtorizatsiya hali yo'q, shuning uchun muallif —
-            #    smenani ochgan operator (JWT qo'shilgach, joriy foydalanuvchi bo'ladi)
+            # 3) Hujjatning o'zi. Muallif — tizimga kirgan foydalanuvchi
             doc = Document(
                 doc_type=data.doc_type,
                 number=data.number.strip(),
@@ -356,7 +361,7 @@ async def create_document(data: DocumentIn, session: AsyncSession = Depends(get_
                 depot_id=depot_id,
                 shift_id=shift.id,
                 ttn_number=data.ttn_number,
-                created_by=shift.opened_by,
+                created_by=user.id,
             )
             session.add(doc)
             await session.flush()          # doc.id ni olish uchun
@@ -432,14 +437,12 @@ async def create_document(data: DocumentIn, session: AsyncSession = Depends(get_
 class ApprovalIn(BaseModel):
     decision: Literal["approved", "rejected"]
     reason: str = Field(min_length=5, description="Qaror sababi (majburiy)")
-    admin_login: str = Field(description="Vaqtincha: JWT qo'shilgach, tizimga kirgan foydalanuvchidan olinadi")
 
     model_config = {
         "json_schema_extra": {
             "examples": [{
                 "decision": "approved",
                 "reason": "Zichlik qayta o'lchandi, farq harorat ta'sirida yuzaga kelgan",
-                "admin_login": "admin1",
             }]
         }
     }
@@ -457,7 +460,8 @@ class ApprovalOut(BaseModel):
 
 @app.post("/documents/{document_id}/approval", response_model=ApprovalOut)
 async def decide_discrepancy(document_id: int, data: ApprovalIn,
-                             session: AsyncSession = Depends(get_session)):
+                             session: AsyncSession = Depends(get_session),
+                             admin: CurrentUser = Depends(require_admin)):
     """Tafovutli hujjat bo'yicha administrator qarori.
 
     approved — hujjat darhol provodka qilinadi; rejected — hujjat bekor qilinadi (cancelled).
@@ -479,18 +483,6 @@ async def decide_discrepancy(document_id: int, data: ApprovalIn,
                     409, f"{doc.number} hujjati '{doc.status}' holatida. "
                          f"Qaror faqat 'pending_approval' holatidagi hujjat uchun qabul qilinadi"
                 )
-
-            # Kim qaror qilyapti? Faqat faol administrator
-            row = (await session.execute(
-                select(User, Role.code)
-                .join(Role, Role.id == User.role_id)
-                .where(func.lower(User.login) == data.admin_login.strip().lower())
-            )).first()
-            if row is None or not row.User.is_active:
-                raise HTTPException(404, f"'{data.admin_login}' foydalanuvchisi topilmadi yoki faol emas")
-            admin, role_code = row.User, row.code
-            if role_code != "admin":
-                raise HTTPException(403, "Tafovutni faqat administrator tasdiqlashi yoki rad etishi mumkin")
 
             lines = await load_lines(session, doc)
             deviation = max_deviation(lines) or Decimal("0")
