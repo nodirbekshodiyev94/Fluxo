@@ -11,14 +11,17 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth import CurrentUser, get_current_user, require_admin, router as auth_router
+from common import db_error_text
 from database import get_session
 from models import (
     AuditLog, DiscrepancyApproval, Document, DocumentLine, Measurement,
     MovementLedger, Product, Role, Shift, Tank, User,
 )
+from shifts import router as shifts_router
 
 app = FastAPI(title="NeftBaza Pro API")
 app.include_router(auth_router)
+app.include_router(shifts_router)
 
 # TTN massasi va hisoblangan massa orasidagi ruxsat etilgan farq, %.
 # Bundan katta farqli hujjat administrator tasdig'isiz provodka qilinmaydi.
@@ -62,14 +65,6 @@ async def current_balance(session: AsyncSession, tank_id: int) -> Decimal:
         .limit(1)
     )
     return value if value is not None else Decimal("0")
-
-
-def db_error_text(error: DBAPIError) -> str:
-    """Baza qaytargan xatoning asl matnini olish (masalan, trigger xabari)."""
-    original = error.orig.__cause__ if error.orig is not None else None
-    if getattr(original, "sqlstate", None) == "23505":          # UNIQUE buzildi
-        return "Bunday raqamli hujjat shu neftbazada allaqachon mavjud"
-    return getattr(original, "message", None) or str(error.orig)
 
 
 @app.get("/health")
@@ -525,3 +520,230 @@ async def decide_discrepancy(document_id: int, data: ApprovalIn,
         decided_by=admin.full_name,
         lines=posted,
     )
+
+
+# ---------------------------------------------------------------------------
+# Hujjatlarni ko'rish: ro'yxat va bitta hujjat
+# ---------------------------------------------------------------------------
+class DocumentRowOut(BaseModel):
+    document_id: int
+    number: str
+    doc_type: str
+    doc_date: date
+    status: str
+    shift_id: int
+    ttn_number: str | None
+    lines_count: int
+    total_mass_kg: Decimal
+    created_by: str
+
+
+class DocumentDetailOut(BaseModel):
+    document_id: int
+    number: str
+    doc_type: str
+    doc_date: date
+    status: str
+    depot_id: int
+    shift_id: int
+    shift_status: str
+    ttn_number: str | None
+    created_by: str
+    lines: list[LineOut]
+
+
+@app.get("/documents", response_model=list[DocumentRowOut])
+async def list_documents(
+    status: Literal["draft", "pending_approval", "posted", "cancelled"] | None = None,
+    doc_type: Literal["receipt", "shipment", "transfer", "inventory", "blending"] | None = None,
+    shift_id: int | None = None,
+    date_from: date | None = Query(default=None, description="Shu sanadan boshlab"),
+    date_to: date | None = Query(default=None, description="Shu sanagacha (shu kun ham kiradi)"),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    session: AsyncSession = Depends(get_session),
+    user: CurrentUser = Depends(get_current_user),
+):
+    """Hujjatlar ro'yxati: holat, tur, smena va sana bo'yicha filtr bilan.
+
+    Har bir qatorda qatorlar soni va hisoblangan umumiy massa ko'rsatiladi,
+    shuning uchun ro'yxatni ko'rish uchun har bir hujjatni alohida ochish shart emas.
+    """
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(422, "date_from date_to dan katta bo'lmasligi kerak")
+
+    stmt = (
+        select(
+            Document.id,
+            Document.number,
+            Document.doc_type,
+            Document.doc_date,
+            Document.status,
+            Document.shift_id,
+            Document.ttn_number,
+            func.count(DocumentLine.id).label("lines_count"),
+            func.coalesce(func.sum(DocumentLine.calc_mass_kg), 0).label("total_mass_kg"),
+            User.full_name.label("created_by"),
+        )
+        .outerjoin(DocumentLine, DocumentLine.document_id == Document.id)
+        .join(User, User.id == Document.created_by)
+        .group_by(Document.id, User.full_name)
+        .order_by(Document.doc_date.desc(), Document.id.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+
+    # Foydalanuvchiga neftbaza biriktirilgan bo'lsa, faqat o'sha neftbaza hujjatlari
+    if user.depot_id is not None:
+        stmt = stmt.where(Document.depot_id == user.depot_id)
+    if status:
+        stmt = stmt.where(Document.status == status)
+    if doc_type:
+        stmt = stmt.where(Document.doc_type == doc_type)
+    if shift_id:
+        stmt = stmt.where(Document.shift_id == shift_id)
+    if date_from:
+        stmt = stmt.where(Document.doc_date >= date_from)
+    if date_to:
+        stmt = stmt.where(Document.doc_date <= date_to)
+
+    rows = (await session.execute(stmt)).mappings().all()
+    return [DocumentRowOut(document_id=r["id"], **{k: v for k, v in r.items() if k != "id"})
+            for r in rows]
+
+
+@app.get("/documents/{document_id}", response_model=DocumentDetailOut)
+async def get_document(document_id: int,
+                       session: AsyncSession = Depends(get_session),
+                       user: CurrentUser = Depends(get_current_user)):
+    """Bitta hujjat va uning qatorlari (rezervuar, hajm, massa, tafovut)."""
+    row = (await session.execute(
+        select(Document, Shift.status.label("shift_status"), User.full_name.label("author"))
+        .join(Shift, Shift.id == Document.shift_id)
+        .join(User, User.id == Document.created_by)
+        .where(Document.id == document_id)
+    )).first()
+    if row is None:
+        raise HTTPException(404, f"{document_id} raqamli hujjat topilmadi")
+
+    doc = row.Document
+    if user.depot_id is not None and doc.depot_id != user.depot_id:
+        raise HTTPException(403, "Bu hujjat boshqa neftbazaga tegishli")
+
+    line_rows = (await session.execute(
+        select(DocumentLine, Tank.code.label("tank"))
+        .join(Tank, Tank.id == DocumentLine.tank_id)
+        .where(DocumentLine.document_id == doc.id)
+        .order_by(DocumentLine.id)
+    )).all()
+
+    lines = []
+    for line_row in line_rows:
+        line = line_row.DocumentLine
+        volume = line.calc_volume_l or Decimal("0")
+        mass = line.calc_mass_kg or Decimal("0")
+        doc_mass = line.doc_mass_kg or Decimal("0")
+        deviation = (
+            ((mass - doc_mass) / doc_mass * 100).quantize(THREE_PLACES, ROUND_HALF_UP)
+            if doc_mass else Decimal("0")
+        )
+        lines.append(LineOut(
+            line_id=line.id,
+            tank=line_row.tank,
+            volume_l=volume,
+            mass_kg=mass,
+            doc_mass_kg=doc_mass,
+            deviation_pct=deviation,
+        ))
+
+    return DocumentDetailOut(
+        document_id=doc.id,
+        number=doc.number,
+        doc_type=doc.doc_type,
+        doc_date=doc.doc_date,
+        status=doc.status,
+        depot_id=doc.depot_id,
+        shift_id=doc.shift_id,
+        shift_status=row.shift_status,
+        ttn_number=doc.ttn_number,
+        created_by=row.author,
+        lines=lines,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Qoralama hujjatni bekor qilish
+# ---------------------------------------------------------------------------
+class CancelIn(BaseModel):
+    reason: str = Field(min_length=5, description="Bekor qilish sababi (majburiy)")
+
+    model_config = {
+        "json_schema_extra": {
+            "examples": [{"reason": "Xato kiritildi, yangi hujjat yaratiladi"}]
+        }
+    }
+
+
+class CancelOut(BaseModel):
+    document_id: int
+    number: str
+    status: str
+    cancelled_by: str
+
+
+@app.post("/documents/{document_id}/cancel", response_model=CancelOut)
+async def cancel_document(document_id: int, data: CancelIn,
+                          session: AsyncSession = Depends(get_session),
+                          user: CurrentUser = Depends(get_current_user)):
+    """Qoralama hujjatni bekor qiladi (status: cancelled).
+
+    Faqat 'draft' holatidagi hujjat bekor qilinadi: provodka qilingan hujjat
+    o'zgartirilmaydi (uning o'rniga storno yozuvi kiritiladi), tafovut kutayotgan
+    hujjat esa administrator qarori orqali hal qilinadi.
+
+    Bekor qilishga hujjat muallifi yoki administrator haqli.
+    """
+    reason = data.reason.strip()
+    if len(reason) < 5:
+        raise HTTPException(422, "Bekor qilish sababini yozing (kamida 5 belgi)")
+
+    try:
+        async with session.begin():
+            doc = await session.scalar(
+                select(Document).where(Document.id == document_id).with_for_update()
+            )
+            if doc is None:
+                raise HTTPException(404, f"{document_id} raqamli hujjat topilmadi")
+            if user.depot_id is not None and doc.depot_id != user.depot_id:
+                raise HTTPException(403, "Bu hujjat boshqa neftbazaga tegishli")
+            if doc.status == "pending_approval":
+                raise HTTPException(
+                    409,
+                    f"{doc.number} hujjati administrator tasdig'ini kutmoqda. "
+                    f"Qaror POST /documents/{doc.id}/approval orqali qabul qilinadi",
+                )
+            if doc.status != "draft":
+                raise HTTPException(
+                    409,
+                    f"{doc.number} hujjati '{doc.status}' holatida. "
+                    f"Faqat qoralama hujjatni bekor qilish mumkin",
+                )
+            if doc.created_by != user.id and user.role != "admin":
+                raise HTTPException(
+                    403, "Hujjatni faqat uning muallifi yoki administrator bekor qila oladi"
+                )
+
+            doc.status = "cancelled"
+            session.add(AuditLog(
+                user_id=user.id,
+                entity="documents",
+                entity_id=doc.id,
+                action="document_cancelled",
+                reason=reason,
+                changes={"old_status": "draft", "new_status": "cancelled"},
+            ))
+    except DBAPIError as error:
+        raise HTTPException(409, db_error_text(error))
+
+    return CancelOut(document_id=doc.id, number=doc.number,
+                     status=doc.status, cancelled_by=user.full_name)
