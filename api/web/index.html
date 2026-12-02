@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Fluxo — Operator oynasi</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Oswald:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<!-- Prototipning dizayn tizimi: ranglar, shriftlar, tugma va jadval uslublari -->
+<link rel="stylesheet" href="/assets/css/variables.css">
+<link rel="stylesheet" href="/assets/css/base.css">
+<link rel="stylesheet" href="/assets/css/layout.css">
+<link rel="stylesheet" href="/assets/css/components.css">
+<link rel="stylesheet" href="/assets/css/pages.css">
+<style>
+  /* Faqat shu sahifaga tegishli, qolgani umumiy CSS'dan keladi */
+  #authOverlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
+    background:var(--bg);z-index:50;padding:20px;}
+  .auth-box{width:100%;max-width:360px;background:var(--panel);border:1px solid var(--border-soft);
+    border-radius:var(--radius);padding:28px 26px;box-shadow:var(--shadow-soft);}
+  .auth-logo{font-family:var(--font-display);font-size:26px;font-weight:600;letter-spacing:2px;
+    color:var(--accent);text-align:center;}
+  .auth-logo small{display:block;font-family:var(--font-mono);font-size:9.5px;letter-spacing:2.4px;
+    color:var(--text-faint);margin-top:4px;}
+  .auth-title{font-family:var(--font-display);font-size:15px;text-transform:uppercase;
+    letter-spacing:.6px;margin:22px 0 16px;text-align:center;}
+  .auth-error{color:var(--danger);font-size:12px;min-height:17px;margin:6px 0 10px;}
+  #shell{display:none;}
+  .topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+    padding:16px 24px;border-bottom:1px solid var(--border-soft);background:var(--bg2);}
+  .topbar .title{font-family:var(--font-display);font-size:17px;letter-spacing:1.4px;color:var(--accent);}
+  .topbar .right{display:flex;align-items:center;gap:12px;}
+  main{padding:22px 24px 60px;max-width:1180px;}
+  .tabs{display:flex;gap:8px;margin-bottom:18px;flex-wrap:wrap;}
+  .tab{padding:8px 16px;border-radius:var(--radius-sm);border:1px solid var(--border);
+    background:var(--panel3);color:var(--text-dim);font-size:13px;font-weight:600;}
+  .tab.active{background:var(--accent-dim);border-color:var(--accent);color:var(--accent);}
+  .page{display:none;}
+  .page.active{display:block;}
+  .shift-state{display:flex;align-items:center;gap:10px;font-family:var(--font-mono);font-size:12.5px;}
+  .dot{width:9px;height:9px;border-radius:50%;background:var(--text-faint);display:inline-block;}
+  .dot.open{background:var(--success);}
+  .dot.closed{background:var(--danger);}
+  .status-chip{font-family:var(--font-mono);font-size:10.5px;letter-spacing:.5px;padding:3px 8px;
+    border-radius:20px;text-transform:uppercase;}
+  .status-chip.draft{background:var(--panel3);color:var(--text-dim);}
+  .status-chip.posted{background:var(--success-dim);color:var(--success);}
+  .status-chip.pending_approval{background:var(--accent-dim);color:var(--accent);}
+  .status-chip.cancelled{background:var(--danger-dim);color:var(--danger);}
+  .num{font-family:var(--font-mono);text-align:right;}
+  #toasts{position:fixed;right:18px;bottom:18px;display:flex;flex-direction:column;gap:8px;z-index:80;}
+  .toastmsg{background:var(--panel2);border:1px solid var(--border);border-left:3px solid var(--accent2);
+    border-radius:var(--radius-sm);padding:11px 15px;font-size:13px;max-width:380px;
+    box-shadow:var(--shadow-soft);}
+  .toastmsg.danger{border-left-color:var(--danger);}
+  .toastmsg.success{border-left-color:var(--success);}
+  .muted{color:var(--text-faint);font-size:12px;}
+  .btn:disabled{opacity:.42;cursor:not-allowed;}
+  .btn:disabled:hover{border-color:var(--border);background:var(--panel3);box-shadow:none;}
+  .btn.primary:disabled:hover{background:var(--accent);}
+  .warnbar{display:none;margin-bottom:16px;padding:11px 15px;border-radius:var(--radius-sm);
+    background:var(--danger-dim);border-left:3px solid var(--danger);font-size:13px;}
+</style>
+</head>
+<body>
+
+<!-- ============ Kirish ekrani ============ -->
+<div id="authOverlay">
+  <div class="auth-box">
+    <div class="auth-logo">FLUXO<small>ENERGY OPERATIONS PLATFORM</small></div>
+    <div class="auth-title">Tizimga kirish</div>
+    <div class="field"><label>Login</label><input type="text" id="login" autocomplete="username"></div>
+    <div class="field" style="margin-top:12px;"><label>Parol</label>
+      <input type="password" id="password" autocomplete="current-password"></div>
+    <div class="auth-error" id="authError"></div>
+    <button class="btn primary" style="width:100%;justify-content:center;" id="loginBtn">Kirish</button>
+  </div>
+</div>
+
+<!-- ============ Asosiy oyna ============ -->
+<div id="shell" style="grid-template-columns:1fr;">
+  <div>
+    <div class="topbar">
+      <div class="title">FLUXO</div>
+      <div class="right">
+        <span class="shift-state"><span class="dot" id="shiftDot"></span><span id="shiftLabel">—</span></span>
+        <span class="role-badge user" id="userBadge"></span>
+        <button class="btn sm ghost" id="logoutBtn">Chiqish</button>
+      </div>
+    </div>
+
+    <main>
+      <div class="tabs">
+        <button class="tab active" data-page="smena">Smena</button>
+        <button class="tab" data-page="qoldiq">Qoldiq</button>
+        <button class="tab" data-page="hujjat">Hujjat kiritish</button>
+        <button class="tab" data-page="hujjatlar">Hujjatlar</button>
+      </div>
+
+      <!-- ---- Smena ---- -->
+      <section class="page active" id="page-smena">
+        <div class="card">
+          <div class="cardhead"><div><h2>Joriy smena</h2>
+            <div class="sub">Hujjat kiritish uchun smena ochiq bo'lishi kerak</div></div></div>
+          <div id="shiftInfo"><span class="muted">Yuklanmoqda…</span></div>
+          <div class="formfoot" style="margin-top:16px;">
+            <button class="btn primary" id="openShiftBtn">Smenani ochish</button>
+            <button class="btn danger" id="closeShiftBtn">Smenani yopish</button>
+          </div>
+        </div>
+        <div class="card">
+          <div class="cardhead"><h2>Oxirgi smenalar</h2></div>
+          <div class="tablewrap"><table class="datatable"><thead><tr>
+            <th>№</th><th>Holat</th><th>Ochilgan</th><th>Ochgan</th>
+            <th>Yopilgan</th><th>Hujjatlar</th></tr></thead>
+            <tbody id="shiftsBody"></tbody></table></div>
+        </div>
+      </section>
+
+      <!-- ---- Qoldiq ---- -->
+      <section class="page" id="page-qoldiq">
+        <div class="card">
+          <div class="cardhead"><div><h2>Rezervuarlar qoldig'i</h2>
+            <div class="sub">Qoldiq harakatlar jurnalidan hisoblanadi</div></div>
+            <button class="btn sm" id="refreshTanks">Yangilash</button></div>
+          <div class="tablewrap"><table class="datatable"><thead><tr>
+            <th>Rezervuar</th><th>Mahsulot</th><th class="num">Sig'imi, l</th>
+            <th class="num">Qoldiq, kg</th></tr></thead>
+            <tbody id="tanksBody"></tbody></table></div>
+        </div>
+      </section>
+
+      <!-- ---- Hujjat kiritish ---- -->
+      <section class="page" id="page-hujjat">
+        <div class="warnbar" id="noShiftWarn">Ochiq smena yo'q. Hujjat kiritish uchun avval
+          "Smena" bo'limida smenani oching.</div>
+        <div class="card">
+          <div class="cardhead"><div><h2>Yangi hujjat</h2>
+            <div class="sub">Hajm kalibrovka jadvalidan, massa zichlik orqali hisoblanadi</div></div></div>
+          <div class="formsection">
+            <div class="fstitle fstitle-doc">Hujjat ma'lumotlari</div>
+            <div class="fieldgrid">
+              <div class="field"><label>Turi <span class="req">*</span></label>
+                <select id="docType">
+                  <option value="receipt">Qabul qilish (kirim)</option>
+                  <option value="shipment">Chiqarish (chiqim)</option>
+                </select></div>
+              <div class="field"><label>Hujjat raqami <span class="req">*</span></label>
+                <input type="text" id="docNumber" placeholder="KR-0003"></div>
+              <div class="field"><label>Sana</label><input type="date" id="docDate"></div>
+              <div class="field"><label>TTN raqami</label>
+                <input type="text" id="ttnNumber" placeholder="TTN-55001"></div>
+            </div>
+          </div>
+          <div class="formsection">
+            <div class="fstitle fstitle-fact">O'lchov ma'lumotlari</div>
+            <div class="fieldgrid">
+              <div class="field"><label>Rezervuar <span class="req">*</span></label>
+                <select id="lineTank"></select></div>
+              <div class="field"><label>Hujjatdagi massa, kg <span class="req">*</span></label>
+                <input type="number" step="0.001" id="lineDocMass"></div>
+              <div class="field"><label>Sath (oldin), mm <span class="req">*</span></label>
+                <input type="number" id="lineBefore"></div>
+              <div class="field"><label>Sath (keyin), mm <span class="req">*</span></label>
+                <input type="number" id="lineAfter"></div>
+              <div class="field"><label>Zichlik, kg/m³ <span class="req">*</span></label>
+                <input type="number" step="0.001" id="lineDensity" value="745"></div>
+              <div class="field"><label>Harorat, °C</label>
+                <input type="number" step="0.1" id="lineTemp"></div>
+            </div>
+          </div>
+          <div class="formfoot">
+            <button class="btn primary" id="createDocBtn">Hujjatni saqlash</button>
+            <span class="muted" id="docHint">Saqlangach hujjat qoralama bo'ladi, keyin provodka qilinadi</span>
+          </div>
+        </div>
+        <div class="card" id="lastDocCard" style="display:none;">
+          <div class="cardhead"><h2>Saqlangan hujjat</h2></div>
+          <div id="lastDocBody"></div>
+        </div>
+      </section>
+
+      <!-- ---- Hujjatlar ---- -->
+      <section class="page" id="page-hujjatlar">
+        <div class="card">
+          <div class="cardhead"><div><h2>Hujjatlar</h2></div>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <select id="filterStatus" style="padding:7px 10px;border-radius:6px;
+                background:var(--panel3);border:1px solid var(--border);color:var(--text);">
+                <option value="">Barcha holatlar</option>
+                <option value="draft">Qoralama</option>
+                <option value="pending_approval">Tasdiq kutmoqda</option>
+                <option value="posted">Provodka qilingan</option>
+                <option value="cancelled">Bekor qilingan</option>
+              </select>
+              <button class="btn sm" id="refreshDocs">Yangilash</button>
+            </div></div>
+          <div class="tablewrap"><table class="datatable"><thead><tr>
+            <th>№</th><th>Raqam</th><th>Turi</th><th>Sana</th><th>Holat</th>
+            <th class="num">Massa, kg</th><th>Amal</th></tr></thead>
+            <tbody id="docsBody"></tbody></table></div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<div id="toasts"></div>
+<script src="/app/app.js"></script>
+</body>
+</html>

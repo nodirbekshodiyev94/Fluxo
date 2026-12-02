@@ -1,10 +1,12 @@
 """NeftBaza Pro API — PostgreSQL bilan ishlaydigan endpointlar."""
 from datetime import date
+from pathlib import Path
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
@@ -22,6 +24,22 @@ from shifts import router as shifts_router
 app = FastAPI(title="NeftBaza Pro API")
 app.include_router(auth_router)
 app.include_router(shifts_router)
+
+# ---------------------------------------------------------------------------
+# Operator oynasi (statik fayllar)
+# Interfeys API bilan bir manzildan beriladi, shuning uchun CORS sozlash shart emas.
+# ---------------------------------------------------------------------------
+API_DIR = Path(__file__).resolve().parent
+REPO_DIR = API_DIR.parent
+
+app.mount("/app", StaticFiles(directory=API_DIR / "web", html=True), name="app")
+app.mount("/assets", StaticFiles(directory=REPO_DIR / "assets"), name="assets")
+
+
+@app.get("/", include_in_schema=False)
+async def root():
+    """Bosh sahifa operator oynasiga yo'naltiradi."""
+    return RedirectResponse("/app/")
 
 # TTN massasi va hisoblangan massa orasidagi ruxsat etilgan farq, %.
 # Bundan katta farqli hujjat administrator tasdig'isiz provodka qilinmaydi.
