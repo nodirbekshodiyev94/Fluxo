@@ -101,6 +101,7 @@ class Document(Base):
 
     id: Mapped[int] = mapped_column(Identity(always=True), primary_key=True)
     doc_type: Mapped[str]
+    operation: Mapped[str]            # auto, wagon, unit, transfer, surplus, shortage, blending
     number: Mapped[str]
     doc_date: Mapped[date]
     depot_id: Mapped[int] = mapped_column(ForeignKey("depots.id"))

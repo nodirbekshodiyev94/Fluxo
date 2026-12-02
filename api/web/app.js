@@ -35,8 +35,23 @@ function fmtDateTime(iso) {
                                      hour: '2-digit', minute: '2-digit' });
 }
 
-const DOC_TYPES = { receipt: 'Qabul', shipment: 'Chiqarish', transfer: "Ko'chirish",
-                    inventory: 'Inventarizatsiya', blending: 'Kompaundlash' };
+// Hujjat qatorida ko'rsatiladigan nom: yo'nalish + operatsiya
+const OPERATION_LABELS = {
+  'receipt:auto': 'Kirim · Avtotransport',
+  'receipt:wagon': 'Kirim · Vagon',
+  'receipt:unit': 'Kirim · Zavoddan',
+  'inventory:surplus': 'Kirim · Ortiqcha',
+  'shipment:auto': 'Chiqim · Avtotransport',
+  'shipment:wagon': 'Chiqim · Vagon',
+  'shipment:unit': 'Chiqim · Zavodga',
+  'inventory:shortage': 'Chiqim · Kamomad',
+  'transfer:transfer': "Ko'chirish",
+  'blending:blending': 'Kompaundlash',
+};
+
+function operationLabel(doc) {
+  return OPERATION_LABELS[`${doc.doc_type}:${doc.operation}`] || doc.doc_type;
+}
 const STATUSES = { draft: 'Qoralama', pending_approval: 'Tasdiq kutmoqda',
                    posted: 'Provodka qilingan', cancelled: 'Bekor qilingan' };
 
@@ -210,7 +225,7 @@ async function loadTanks() {
 
 async function createDocument() {
   const body = {
-    doc_type: $('docType').value,
+    operation: $('docOperation').value,
     number: $('docNumber').value.trim(),
     doc_date: $('docDate').value || null,
     ttn_number: $('ttnNumber').value.trim() || null,
@@ -275,9 +290,11 @@ async function cancelDocument(id, number) {
 }
 
 async function loadDocuments() {
-  const status = $('filterStatus').value;
+  const params = new URLSearchParams();
+  if ($('filterStatus').value) params.set('status', $('filterStatus').value);
+  if ($('filterOperation').value) params.set('operation', $('filterOperation').value);
   try {
-    const { data } = await api('/documents' + (status ? `?status=${status}` : ''));
+    const { data } = await api('/documents' + (params.toString() ? `?${params}` : ''));
     $('docsBody').innerHTML = data.length ? data.map(d => {
       const actions = d.status === 'draft'
         ? `<button class="btn sm primary" onclick="postDocument(${d.document_id})">Provodka</button>
@@ -286,7 +303,7 @@ async function loadDocuments() {
       return `<tr>
         <td class="num">${d.document_id}</td>
         <td>${d.number}</td>
-        <td>${DOC_TYPES[d.doc_type] || d.doc_type}</td>
+        <td>${operationLabel(d)}</td>
         <td>${d.doc_date}</td>
         <td><span class="status-chip ${d.status}">${STATUSES[d.status] || d.status}</span></td>
         <td class="num">${fmt(d.total_mass_kg)}</td>
@@ -477,6 +494,7 @@ $('closeShiftBtn').addEventListener('click', closeShift);
 $('refreshTanks').addEventListener('click', loadTanks);
 $('refreshDocs').addEventListener('click', loadDocuments);
 $('filterStatus').addEventListener('change', loadDocuments);
+$('filterOperation').addEventListener('change', loadDocuments);
 $('createDocBtn').addEventListener('click', createDocument);
 $('addProductBtn').addEventListener('click', addProduct);
 $('addTankBtn').addEventListener('click', addTank);

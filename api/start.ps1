@@ -29,6 +29,20 @@ if (-not (Test-Path $envFile)) {
     Write-Host ".env fayli yaratildi (GitHub'ga yuborilmaydi)" -ForegroundColor Green
 }
 
+# Migratsiyalar uchun imtiyozli ulanish: .env da yo'q bo'lsa, bir marta so'raymiz.
+# Sabab: jadval tuzilishini o'zgartirish huquqi neftbaza_app da yo'q (va kerak emas).
+if (-not (Select-String -Path $envFile -Pattern "^MIGRATION_DATABASE_URL=" -Quiet)) {
+    Write-Host "Migratsiyalar uchun imtiyozli foydalanuvchi kerak" -ForegroundColor Yellow
+    $pgUser = Read-Host "PostgreSQL administratori (Enter = postgres)"
+    if (-not $pgUser) { $pgUser = "postgres" }
+    $pgSecure = Read-Host "$pgUser foydalanuvchisining paroli" -AsSecureString
+    $pgPassword = [System.Net.NetworkCredential]::new("", $pgSecure).Password
+    if (-not $pgPassword) { throw "Parol kiritilmadi" }
+    Add-Content -Path $envFile -Encoding UTF8 -Value `
+        "MIGRATION_DATABASE_URL=postgresql+asyncpg://${pgUser}:${pgPassword}@localhost:5432/neftbaza"
+    Write-Host ".env yangilandi" -ForegroundColor Green
+}
+
 # .env faylini o'qib, muhit o'zgaruvchilariga yozamiz
 Get-Content $envFile | ForEach-Object {
     $line = $_.Trim()
@@ -37,6 +51,11 @@ Get-Content $envFile | ForEach-Object {
         Set-Item -Path "Env:$name" -Value $value
     }
 }
+
+# Baza sxemasini oxirgi holatga keltiramiz (yangi migratsiyalar bo'lsa, qo'llanadi)
+Write-Host "Baza migratsiyalari tekshirilmoqda..." -ForegroundColor DarkGray
+alembic upgrade head
+if ($LASTEXITCODE -ne 0) { throw "Migratsiya bajarilmadi. Baza ishlayaptimi?" }
 
 Write-Host ""
 Write-Host "Operator oynasi: http://localhost:8000/app/" -ForegroundColor Cyan

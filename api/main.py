@@ -276,6 +276,30 @@ async def post_document(document_id: int, session: AsyncSession = Depends(get_se
 # ---------------------------------------------------------------------------
 # Hujjat yaratish (zamerlar asosida)
 # ---------------------------------------------------------------------------
+# Operatsiya turlari: har biri qaysi hujjat turiga va yo'nalishga mos kelishi
+# (direction: +1 kirim, -1 chiqim). Prototip menyusidagi bo'limlar bilan bir xil.
+OPERATIONS: dict[str, dict] = {
+    "receipt_auto":    {"doc_type": "receipt",   "operation": "auto",     "direction": 1,
+                        "label": "Kirim — avtotransport"},
+    "receipt_wagon":   {"doc_type": "receipt",   "operation": "wagon",    "direction": 1,
+                        "label": "Kirim — vagon"},
+    "receipt_unit":    {"doc_type": "receipt",   "operation": "unit",     "direction": 1,
+                        "label": "Kirim — ustanovkadan (zavoddan)"},
+    "surplus":         {"doc_type": "inventory", "operation": "surplus",  "direction": 1,
+                        "label": "Kirim — ortiqcha (inventarizatsiya)"},
+    "shipment_auto":   {"doc_type": "shipment",  "operation": "auto",     "direction": -1,
+                        "label": "Chiqim — avtotransport"},
+    "shipment_wagon":  {"doc_type": "shipment",  "operation": "wagon",    "direction": -1,
+                        "label": "Chiqim — vagon"},
+    "shipment_unit":   {"doc_type": "shipment",  "operation": "unit",     "direction": -1,
+                        "label": "Chiqim — ustanovkaga (zavodga)"},
+    "shortage":        {"doc_type": "inventory", "operation": "shortage", "direction": -1,
+                        "label": "Chiqim — kamomad (inventarizatsiya)"},
+}
+OperationKey = Literal["receipt_auto", "receipt_wagon", "receipt_unit", "surplus",
+                       "shipment_auto", "shipment_wagon", "shipment_unit", "shortage"]
+
+
 class LineIn(BaseModel):
     tank_id: int
     doc_mass_kg: Decimal = Field(gt=0, description="TTN bo'yicha massa, kg")
@@ -286,7 +310,8 @@ class LineIn(BaseModel):
 
 
 class DocumentIn(BaseModel):
-    doc_type: Literal["receipt", "shipment"]
+    operation: OperationKey = Field(
+        description="Operatsiya turi. Hujjat turi va yo'nalish shundan kelib chiqadi")
     number: str = Field(min_length=1, max_length=50)
     doc_date: date | None = None              # bo'sh bo'lsa — bugungi sana
     ttn_number: str | None = None
@@ -295,7 +320,7 @@ class DocumentIn(BaseModel):
     model_config = {
         "json_schema_extra": {
             "examples": [{
-                "doc_type": "receipt",
+                "operation": "receipt_auto",
                 "number": "KR-0002",
                 "ttn_number": "TTN-55001",
                 "lines": [{
@@ -324,6 +349,7 @@ class DocumentOut(BaseModel):
     document_id: int
     number: str
     doc_type: str
+    operation: str
     status: str
     shift_id: int
     lines: list[LineOut]
@@ -340,7 +366,8 @@ async def create_document(data: DocumentIn, session: AsyncSession = Depends(get_
     Hajm kalibrovka jadvalidan, massa esa hajm × zichlik formulasi bilan hisoblanadi.
     Provodka qilish uchun keyin POST /documents/{document_id}/post chaqiriladi.
     """
-    direction = 1 if data.doc_type == "receipt" else -1
+    spec = OPERATIONS[data.operation]
+    direction = spec["direction"]
 
     try:
         async with session.begin():
@@ -370,7 +397,8 @@ async def create_document(data: DocumentIn, session: AsyncSession = Depends(get_
 
             # 3) Hujjatning o'zi. Muallif — tizimga kirgan foydalanuvchi
             doc = Document(
-                doc_type=data.doc_type,
+                doc_type=spec["doc_type"],
+                operation=spec["operation"],
                 number=data.number.strip(),
                 doc_date=data.doc_date or date.today(),
                 depot_id=depot_id,
@@ -440,6 +468,7 @@ async def create_document(data: DocumentIn, session: AsyncSession = Depends(get_
         document_id=doc.id,
         number=doc.number,
         doc_type=doc.doc_type,
+        operation=doc.operation,
         status="draft",
         shift_id=shift.id,
         lines=result_lines,
@@ -549,6 +578,7 @@ class DocumentRowOut(BaseModel):
     document_id: int
     number: str
     doc_type: str
+    operation: str
     doc_date: date
     status: str
     shift_id: int
@@ -562,6 +592,7 @@ class DocumentDetailOut(BaseModel):
     document_id: int
     number: str
     doc_type: str
+    operation: str
     doc_date: date
     status: str
     depot_id: int
@@ -576,6 +607,8 @@ class DocumentDetailOut(BaseModel):
 async def list_documents(
     status: Literal["draft", "pending_approval", "posted", "cancelled"] | None = None,
     doc_type: Literal["receipt", "shipment", "transfer", "inventory", "blending"] | None = None,
+    operation: Literal["auto", "wagon", "unit", "transfer",
+                       "surplus", "shortage", "blending"] | None = None,
     shift_id: int | None = None,
     date_from: date | None = Query(default=None, description="Shu sanadan boshlab"),
     date_to: date | None = Query(default=None, description="Shu sanagacha (shu kun ham kiradi)"),
@@ -597,6 +630,7 @@ async def list_documents(
             Document.id,
             Document.number,
             Document.doc_type,
+            Document.operation,
             Document.doc_date,
             Document.status,
             Document.shift_id,
@@ -620,6 +654,8 @@ async def list_documents(
         stmt = stmt.where(Document.status == status)
     if doc_type:
         stmt = stmt.where(Document.doc_type == doc_type)
+    if operation:
+        stmt = stmt.where(Document.operation == operation)
     if shift_id:
         stmt = stmt.where(Document.shift_id == shift_id)
     if date_from:
@@ -680,6 +716,7 @@ async def get_document(document_id: int,
         document_id=doc.id,
         number=doc.number,
         doc_type=doc.doc_type,
+        operation=doc.operation,
         doc_date=doc.doc_date,
         status=doc.status,
         depot_id=doc.depot_id,

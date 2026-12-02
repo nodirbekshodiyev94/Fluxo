@@ -142,10 +142,20 @@
           <div class="formsection">
             <div class="fstitle fstitle-doc">Hujjat ma'lumotlari</div>
             <div class="fieldgrid">
-              <div class="field"><label>Turi <span class="req">*</span></label>
-                <select id="docType">
-                  <option value="receipt">Qabul qilish (kirim)</option>
-                  <option value="shipment">Chiqarish (chiqim)</option>
+              <div class="field"><label>Operatsiya <span class="req">*</span></label>
+                <select id="docOperation">
+                  <optgroup label="Kirim">
+                    <option value="receipt_auto">Avtotransport</option>
+                    <option value="receipt_wagon">Vagon</option>
+                    <option value="receipt_unit">Zavoddan (ustanovkadan)</option>
+                    <option value="surplus">Ortiqcha (inventarizatsiya)</option>
+                  </optgroup>
+                  <optgroup label="Chiqim">
+                    <option value="shipment_auto">Avtotransport</option>
+                    <option value="shipment_wagon">Vagon</option>
+                    <option value="shipment_unit">Zavodga (ustanovkaga)</option>
+                    <option value="shortage">Kamomad (inventarizatsiya)</option>
+                  </optgroup>
                 </select></div>
               <div class="field"><label>Hujjat raqami <span class="req">*</span></label>
                 <input type="text" id="docNumber" placeholder="KR-0003"></div>
@@ -195,10 +205,19 @@
                 <option value="posted">Provodka qilingan</option>
                 <option value="cancelled">Bekor qilingan</option>
               </select>
+              <select id="filterOperation" style="padding:7px 10px;border-radius:6px;
+                background:var(--panel3);border:1px solid var(--border);color:var(--text);">
+                <option value="">Barcha operatsiyalar</option>
+                <option value="auto">Avtotransport</option>
+                <option value="wagon">Vagon</option>
+                <option value="unit">Ustanovka (zavod)</option>
+                <option value="surplus">Ortiqcha</option>
+                <option value="shortage">Kamomad</option>
+              </select>
               <button class="btn sm" id="refreshDocs">Yangilash</button>
             </div></div>
           <div class="tablewrap"><table class="datatable"><thead><tr>
-            <th>№</th><th>Raqam</th><th>Turi</th><th>Sana</th><th>Holat</th>
+            <th>№</th><th>Raqam</th><th>Operatsiya</th><th>Sana</th><th>Holat</th>
             <th class="num">Massa, kg</th><th>Amal</th></tr></thead>
             <tbody id="docsBody"></tbody></table></div>
         </div>

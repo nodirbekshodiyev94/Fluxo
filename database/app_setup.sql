@@ -11,3 +11,8 @@ GRANT CONNECT ON DATABASE neftbaza TO neftbaza_app;
 GRANT USAGE ON SCHEMA neftbaza TO neftbaza_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA neftbaza TO neftbaza_app;
 REVOKE UPDATE, DELETE ON neftbaza.movement_ledger, neftbaza.audit_log FROM neftbaza_app;
+
+-- 3) Kelgusida migratsiyalar yaratadigan yangi jadvallarga ham huquq avtomatik berilsin.
+-- Yuqoridagi GRANT faqat o'sha paytda mavjud jadvallarga ta'sir qiladi.
+ALTER DEFAULT PRIVILEGES IN SCHEMA neftbaza
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO neftbaza_app;

@@ -5,3 +5,4 @@ asyncpg>=0.29
 PyJWT>=2.8
 bcrypt>=4.1
 python-multipart>=0.0.9
+alembic>=1.13
