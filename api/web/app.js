@@ -11,10 +11,13 @@ let tanks = [];
 /* ---------- yordamchi funksiyalar ---------- */
 
 function toast(text, kind = '') {
+  const box = $('toasts');
   const el = document.createElement('div');
   el.className = 'toastmsg ' + kind;
   el.textContent = text;
-  $('toasts').appendChild(el);
+  box.appendChild(el);
+  // Ko'p xabar ekranni to'sib qo'ymasin: eng eskilari olib tashlanadi
+  while (box.children.length > 4) box.firstChild.remove();
   setTimeout(() => el.remove(), 5000);
 }
 
@@ -107,6 +110,7 @@ async function enterApp() {
   $('userBadge').textContent = `${me.full_name} · ${me.role}`;
   await Promise.all([loadShift(), loadTanks(), loadShifts()]);
   await loadDocuments();
+  setupRefsTab();
 }
 
 /* ---------- smena ---------- */
@@ -293,6 +297,167 @@ async function loadDocuments() {
   } catch (error) { toast(error.message, 'danger'); }
 }
 
+/* ---------- spravochniklar (faqat administrator) ---------- */
+
+const CP_KINDS = { supplier: 'Yetkazib beruvchi', customer: 'Xaridor',
+                   carrier: 'Tashuvchi', mixed: 'Aralash' };
+const TANK_STATUSES = { active: 'Faol', maintenance: "Ta'mirda",
+                        decommissioned: 'Hisobdan chiqarilgan' };
+
+/** Administrator uchun spravochnik bo'limini ochadi. */
+function setupRefsTab() {
+  const isAdmin = me && me.role === 'admin';
+  $('tabRefs').style.display = isAdmin ? '' : 'none';
+  if (isAdmin) loadRefs();
+}
+
+async function loadRefs() {
+  await Promise.all([loadProducts(), loadRefTanks(), loadCounterparties()]);
+}
+
+async function loadProducts() {
+  try {
+    const { data } = await api('/refs/products');
+    $('productsBody').innerHTML = data.length ? data.map(p => `
+      <tr><td class="num">${p.id}</td><td>${p.code_1c}</td><td>${p.name}</td>
+      <td class="num">${fmt(p.density)}</td></tr>`).join('')
+      : '<tr class="emptyrow"><td colspan="4">Mahsulotlar yo\'q</td></tr>';
+
+    const options = '<option value="">— biriktirilmagan —</option>' +
+      data.map(p => `<option value="${p.id}">${p.name}</option>`).join('');
+    $('tankProduct').innerHTML = options;
+  } catch (error) { toast(error.message, 'danger'); }
+}
+
+async function addProduct() {
+  const body = {
+    code_1c: $('prodCode').value.trim(),
+    name: $('prodName').value.trim(),
+    density: Number($('prodDensity').value),
+  };
+  if (!body.code_1c || !body.name || !body.density) {
+    toast("Barcha majburiy maydonlarni to'ldiring", 'danger'); return;
+  }
+  try {
+    await api('/refs/products', { method: 'POST', body: JSON.stringify(body) });
+    toast(`${body.name} qo'shildi`, 'success');
+    $('prodCode').value = ''; $('prodName').value = ''; $('prodDensity').value = '';
+    await loadProducts();
+  } catch (error) { toast(error.message, 'danger'); }
+}
+
+async function loadRefTanks() {
+  try {
+    const { data } = await api('/refs/tanks');
+    $('refTanksBody').innerHTML = data.length ? data.map(t => {
+      const calib = t.calibration_rows
+        ? `${t.calibration_rows} qator · ${t.calibration_valid_from}`
+        : '<span style="color:var(--danger);">yo\'q</span>';
+      return `<tr><td class="num">${t.id}</td><td>${t.code}</td>
+        <td>${t.product || '—'}</td><td class="num">${fmt(t.capacity_l, 0)}</td>
+        <td>${TANK_STATUSES[t.status] || t.status}</td><td>${calib}</td></tr>`;
+    }).join('')
+      : '<tr class="emptyrow"><td colspan="6">Rezervuarlar yo\'q</td></tr>';
+
+    $('calibTank').innerHTML = data
+      .map(t => `<option value="${t.id}">${t.code}</option>`).join('');
+  } catch (error) { toast(error.message, 'danger'); }
+}
+
+async function addTank() {
+  const body = {
+    code: $('tankCode').value.trim(),
+    capacity_l: Number($('tankCapacity').value),
+    product_id: $('tankProduct').value ? Number($('tankProduct').value) : null,
+  };
+  if (!body.code || !body.capacity_l) {
+    toast("Raqam va sig'imni kiriting", 'danger'); return;
+  }
+  try {
+    await api('/refs/tanks', { method: 'POST', body: JSON.stringify(body) });
+    toast(`${body.code} qo'shildi`, 'success');
+    $('tankCode').value = ''; $('tankCapacity').value = '';
+    await Promise.all([loadRefTanks(), loadTanks()]);
+  } catch (error) { toast(error.message, 'danger'); }
+}
+
+async function loadCounterparties() {
+  try {
+    const { data } = await api('/refs/counterparties');
+    $('cpBody').innerHTML = data.length ? data.map(c => `
+      <tr><td class="num">${c.id}</td><td>${c.code_1c}</td><td>${c.name}</td>
+      <td>${c.inn || '—'}</td><td>${CP_KINDS[c.kind] || c.kind}</td></tr>`).join('')
+      : '<tr class="emptyrow"><td colspan="5">Kontragentlar yo\'q</td></tr>';
+  } catch (error) { toast(error.message, 'danger'); }
+}
+
+async function addCounterparty() {
+  const inn = $('cpInn').value.trim();
+  const body = {
+    code_1c: $('cpCode').value.trim(),
+    name: $('cpName').value.trim(),
+    inn: inn || null,
+    kind: $('cpKind').value,
+  };
+  if (!body.code_1c || !body.name) { toast('Kod va nomni kiriting', 'danger'); return; }
+  if (inn && !/^[0-9]{9}$/.test(inn)) { toast('STIR 9 ta raqamdan iborat', 'danger'); return; }
+  try {
+    await api('/refs/counterparties', { method: 'POST', body: JSON.stringify(body) });
+    toast(`${body.name} qo'shildi`, 'success');
+    $('cpCode').value = ''; $('cpName').value = ''; $('cpInn').value = '';
+    await loadCounterparties();
+  } catch (error) { toast(error.message, 'danger'); }
+}
+
+/* ---------- kalibrovka ---------- */
+
+function downloadTemplate() {
+  // Dala uchun shablon: sath va hajm ustunlari, namuna qatorlari bilan
+  const csv = 'level_mm;volume_l\n0;0\n100;950\n200;1980\n';
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = url; link.download = 'kalibrovka_shablon.csv';
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+async function uploadCalibration() {
+  const tankId = $('calibTank').value;
+  const validFrom = $('calibDate').value;
+  const file = $('calibFile').files[0];
+  if (!tankId) { toast('Rezervuarni tanlang', 'danger'); return; }
+  if (!validFrom) { toast('Amal qilish sanasini kiriting', 'danger'); return; }
+  if (!file) { toast('CSV faylni tanlang', 'danger'); return; }
+
+  const form = new FormData();
+  form.append('valid_from', validFrom);
+  form.append('file', file);
+  try {
+    // FormData yuborilganda Content-Type ni brauzer o'zi qo'yadi
+    const response = await fetch(`/refs/tanks/${tankId}/calibration/csv`, {
+      method: 'POST', headers: { Authorization: 'Bearer ' + token }, body: form,
+    });
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.detail || `Xato ${response.status}`);
+    toast(`${body.tank}: ${body.rows_saved} qator yuklandi `
+          + `(${body.min_level_mm}–${body.max_level_mm} mm)`, 'success');
+    $('calibFile').value = '';
+    await Promise.all([loadRefTanks(), showCalibration()]);
+  } catch (error) { toast(error.message, 'danger'); }
+}
+
+async function showCalibration() {
+  const tankId = $('calibTank').value;
+  if (!tankId) return;
+  try {
+    const { data } = await api(`/refs/tanks/${tankId}/calibration`);
+    $('calibWrap').style.display = data.length ? '' : 'none';
+    if (!data.length) { toast('Bu rezervuarda kalibrovka jadvali yo\'q', 'danger'); return; }
+    $('calibBody').innerHTML = data.map(r => `
+      <tr><td class="num">${r.level_mm}</td><td class="num">${fmt(r.volume_l)}</td></tr>`).join('');
+  } catch (error) { toast(error.message, 'danger'); }
+}
+
 /* ---------- sahifalar va ishga tushirish ---------- */
 
 function showPage(name) {
@@ -313,8 +478,15 @@ $('refreshTanks').addEventListener('click', loadTanks);
 $('refreshDocs').addEventListener('click', loadDocuments);
 $('filterStatus').addEventListener('change', loadDocuments);
 $('createDocBtn').addEventListener('click', createDocument);
+$('addProductBtn').addEventListener('click', addProduct);
+$('addTankBtn').addEventListener('click', addTank);
+$('addCpBtn').addEventListener('click', addCounterparty);
+$('templateBtn').addEventListener('click', downloadTemplate);
+$('uploadCalibBtn').addEventListener('click', uploadCalibration);
+$('showCalibBtn').addEventListener('click', showCalibration);
 
 $('docDate').value = new Date().toISOString().slice(0, 10);
+$('calibDate').value = new Date().toISOString().slice(0, 10);
 
 // Sahifa yangilansa ham sessiya saqlanib qolsin
 (async function init() {

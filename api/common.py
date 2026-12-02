@@ -8,11 +8,25 @@ from auth import CurrentUser
 from models import Depot
 
 
+# UNIQUE buzilganda jadvalga mos tushunarli xabar (asl SQL xatosi o'rniga)
+UNIQUE_MESSAGES = {
+    "documents": "Bunday raqamli hujjat shu neftbazada allaqachon mavjud",
+    "products": "Bunday 1C kodli mahsulot allaqachon mavjud",
+    "counterparties": "Bunday 1C kodli kontragent allaqachon mavjud",
+    "tanks": "Bunday raqamli rezervuar shu neftbazada allaqachon mavjud",
+    "tank_calibration": "Bu sath jadvalning shu versiyasida allaqachon bor",
+    "users": "Bunday login allaqachon mavjud",
+    "depots": "Bunday kodli neftbaza allaqachon mavjud",
+    "shifts": "Neftbazada ochiq smena allaqachon bor",
+}
+
+
 def db_error_text(error: DBAPIError) -> str:
     """Baza qaytargan xatoning asl matnini olish (masalan, trigger xabari)."""
     original = error.orig.__cause__ if error.orig is not None else None
     if getattr(original, "sqlstate", None) == "23505":          # UNIQUE buzildi
-        return "Bunday raqamli hujjat shu neftbazada allaqachon mavjud"
+        table = getattr(original, "table_name", None)
+        return UNIQUE_MESSAGES.get(table, "Bunday yozuv allaqachon mavjud")
     return getattr(original, "message", None) or str(error.orig)
 
 

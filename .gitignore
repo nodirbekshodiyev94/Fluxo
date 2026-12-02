@@ -2,3 +2,6 @@
 *.pyc
 *.patch
 .env
+
+# Maxfiy sozlamalar (JWT kaliti, baza paroli)
+api/.env

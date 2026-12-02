@@ -53,6 +53,16 @@ class Product(Base):
     density: Mapped[Decimal] = mapped_column(Numeric(8, 3))
 
 
+class Counterparty(Base):
+    __tablename__ = "counterparties"
+
+    id: Mapped[int] = mapped_column(Identity(always=True), primary_key=True)
+    code_1c: Mapped[str]
+    name: Mapped[str]
+    inn: Mapped[str | None]
+    kind: Mapped[str]                                 # supplier | customer | carrier | mixed
+
+
 class Tank(Base):
     __tablename__ = "tanks"
 
@@ -62,6 +72,16 @@ class Tank(Base):
     code: Mapped[str]
     capacity_l: Mapped[Decimal] = mapped_column(Numeric(14, 3))
     status: Mapped[str]
+
+
+class TankCalibration(Base):
+    __tablename__ = "tank_calibration"
+
+    id: Mapped[int] = mapped_column(Identity(always=True), primary_key=True)
+    tank_id: Mapped[int] = mapped_column(ForeignKey("tanks.id"))
+    level_mm: Mapped[int]
+    volume_l: Mapped[Decimal] = mapped_column(Numeric(14, 3))
+    valid_from: Mapped[date]
 
 
 class Shift(Base):

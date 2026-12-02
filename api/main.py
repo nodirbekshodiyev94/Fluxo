@@ -19,11 +19,13 @@ from models import (
     AuditLog, DiscrepancyApproval, Document, DocumentLine, Measurement,
     MovementLedger, Product, Role, Shift, Tank, User,
 )
+from refs import router as refs_router
 from shifts import router as shifts_router
 
 app = FastAPI(title="NeftBaza Pro API")
 app.include_router(auth_router)
 app.include_router(shifts_router)
+app.include_router(refs_router)
 
 # ---------------------------------------------------------------------------
 # Operator oynasi (statik fayllar)

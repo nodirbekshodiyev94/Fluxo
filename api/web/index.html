@@ -96,6 +96,7 @@
         <button class="tab" data-page="qoldiq">Qoldiq</button>
         <button class="tab" data-page="hujjat">Hujjat kiritish</button>
         <button class="tab" data-page="hujjatlar">Hujjatlar</button>
+        <button class="tab" data-page="refs" id="tabRefs" style="display:none;">Spravochniklar</button>
       </div>
 
       <!-- ---- Smena ---- -->
@@ -200,6 +201,93 @@
             <th>№</th><th>Raqam</th><th>Turi</th><th>Sana</th><th>Holat</th>
             <th class="num">Massa, kg</th><th>Amal</th></tr></thead>
             <tbody id="docsBody"></tbody></table></div>
+        </div>
+      </section>
+
+      <!-- ---- Spravochniklar (faqat administrator) ---- -->
+      <section class="page" id="page-refs">
+        <div class="card">
+          <div class="cardhead"><div><h2>Mahsulotlar</h2>
+            <div class="sub">Zichlik hujjat hisoblashda ishlatiladi</div></div></div>
+          <div class="fieldgrid" style="margin-bottom:14px;">
+            <div class="field"><label>1C kodi <span class="req">*</span></label>
+              <input type="text" id="prodCode" placeholder="000002"></div>
+            <div class="field"><label>Nomi <span class="req">*</span></label>
+              <input type="text" id="prodName" placeholder="AI-95"></div>
+            <div class="field"><label>Zichlik, kg/m³ <span class="req">*</span></label>
+              <input type="number" step="0.001" id="prodDensity" placeholder="750"></div>
+            <div class="field" style="justify-content:flex-end;">
+              <button class="btn primary" id="addProductBtn">Qo'shish</button></div>
+          </div>
+          <div class="tablewrap"><table class="datatable"><thead><tr>
+            <th>№</th><th>1C kodi</th><th>Nomi</th><th class="num">Zichlik</th>
+            </tr></thead><tbody id="productsBody"></tbody></table></div>
+        </div>
+
+        <div class="card">
+          <div class="cardhead"><div><h2>Rezervuarlar</h2>
+            <div class="sub">Kalibrovka jadvalisiz rezervuarda hujjat kiritib bo'lmaydi</div></div></div>
+          <div class="fieldgrid" style="margin-bottom:14px;">
+            <div class="field"><label>Raqami <span class="req">*</span></label>
+              <input type="text" id="tankCode" placeholder="R-2"></div>
+            <div class="field"><label>Sig'imi, l <span class="req">*</span></label>
+              <input type="number" step="0.001" id="tankCapacity" placeholder="50000"></div>
+            <div class="field"><label>Mahsulot</label><select id="tankProduct"></select></div>
+            <div class="field" style="justify-content:flex-end;">
+              <button class="btn primary" id="addTankBtn">Qo'shish</button></div>
+          </div>
+          <div class="tablewrap"><table class="datatable"><thead><tr>
+            <th>№</th><th>Raqami</th><th>Mahsulot</th><th class="num">Sig'imi, l</th>
+            <th>Holati</th><th>Kalibrovka</th></tr></thead>
+            <tbody id="refTanksBody"></tbody></table></div>
+        </div>
+
+        <div class="card">
+          <div class="cardhead"><div><h2>Kalibrovka jadvali</h2>
+            <div class="sub">CSV ikki ustundan iborat: level_mm va volume_l</div></div>
+            <button class="btn sm" id="templateBtn">CSV shablonni yuklab olish</button></div>
+          <div class="fieldgrid" style="margin-bottom:14px;">
+            <div class="field"><label>Rezervuar <span class="req">*</span></label>
+              <select id="calibTank"></select></div>
+            <div class="field"><label>Amal qilish sanasi <span class="req">*</span></label>
+              <input type="date" id="calibDate"></div>
+            <div class="field"><label>CSV fayl <span class="req">*</span></label>
+              <input type="file" id="calibFile" accept=".csv,text/csv"></div>
+            <div class="field" style="justify-content:flex-end;">
+              <button class="btn primary" id="uploadCalibBtn">Yuklash</button></div>
+          </div>
+          <div class="formfoot" style="margin-bottom:12px;">
+            <button class="btn sm ghost" id="showCalibBtn">Joriy jadvalni ko'rish</button>
+            <span class="muted">Eski versiyalar saqlanadi, eski hujjatlar o'z davridagi jadval bo'yicha hisoblanadi</span>
+          </div>
+          <div class="tablewrap" id="calibWrap" style="display:none;">
+            <table class="datatable"><thead><tr>
+              <th class="num">Sath, mm</th><th class="num">Hajm, l</th></tr></thead>
+              <tbody id="calibBody"></tbody></table></div>
+        </div>
+
+        <div class="card">
+          <div class="cardhead"><h2>Kontragentlar</h2></div>
+          <div class="fieldgrid" style="margin-bottom:14px;">
+            <div class="field"><label>1C kodi <span class="req">*</span></label>
+              <input type="text" id="cpCode" placeholder="000010"></div>
+            <div class="field"><label>Nomi <span class="req">*</span></label>
+              <input type="text" id="cpName" placeholder="Neft Savdo MChJ"></div>
+            <div class="field"><label>STIR (9 raqam)</label>
+              <input type="text" id="cpInn" placeholder="123456789" maxlength="9"></div>
+            <div class="field"><label>Turi <span class="req">*</span></label>
+              <select id="cpKind">
+                <option value="supplier">Yetkazib beruvchi</option>
+                <option value="customer">Xaridor</option>
+                <option value="carrier">Tashuvchi</option>
+                <option value="mixed">Aralash</option>
+              </select></div>
+            <div class="field" style="justify-content:flex-end;">
+              <button class="btn primary" id="addCpBtn">Qo'shish</button></div>
+          </div>
+          <div class="tablewrap"><table class="datatable"><thead><tr>
+            <th>№</th><th>1C kodi</th><th>Nomi</th><th>STIR</th><th>Turi</th>
+            </tr></thead><tbody id="cpBody"></tbody></table></div>
         </div>
       </section>
     </main>
