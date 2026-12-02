@@ -25,7 +25,8 @@ UNFINISHED_STATUSES = ("draft", "pending_approval")
 class MeasurementIn(BaseModel):
     tank_id: int
     level_mm: int = Field(ge=0, description="O'lchangan sath, mm")
-    density: float | None = Field(default=None, gt=0, description="Zichlik, kg/m3")
+    density: float | None = Field(default=None, gt=0, lt=10,
+                                 description="Zichlik, kg/l (masalan, 0.745)")
     temperature_c: float | None = Field(default=None, ge=-60, le=100)
 
 

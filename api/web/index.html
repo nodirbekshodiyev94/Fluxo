@@ -56,6 +56,7 @@
   .toastmsg.danger{border-left-color:var(--danger);}
   .toastmsg.success{border-left-color:var(--success);}
   .muted{color:var(--text-faint);font-size:12px;}
+  .calcval{font-family:var(--font-mono);font-size:17px;text-align:left;margin-top:2px;}
   .btn:disabled{opacity:.42;cursor:not-allowed;}
   .btn:disabled:hover{border-color:var(--border);background:var(--panel3);box-shadow:none;}
   .btn.primary:disabled:hover{background:var(--accent);}
@@ -138,52 +139,31 @@
           "Smena" bo'limida smenani oching.</div>
         <div class="card">
           <div class="cardhead"><div><h2>Yangi hujjat</h2>
-            <div class="sub">Hajm kalibrovka jadvalidan, massa zichlik orqali hisoblanadi</div></div></div>
-          <div class="formsection">
-            <div class="fstitle fstitle-doc">Hujjat ma'lumotlari</div>
-            <div class="fieldgrid">
-              <div class="field"><label>Operatsiya <span class="req">*</span></label>
-                <select id="docOperation">
-                  <optgroup label="Kirim">
-                    <option value="receipt_auto">Avtotransport</option>
-                    <option value="receipt_wagon">Vagon</option>
-                    <option value="receipt_unit">Zavoddan (ustanovkadan)</option>
-                    <option value="surplus">Ortiqcha (inventarizatsiya)</option>
-                  </optgroup>
-                  <optgroup label="Chiqim">
-                    <option value="shipment_auto">Avtotransport</option>
-                    <option value="shipment_wagon">Vagon</option>
-                    <option value="shipment_unit">Zavodga (ustanovkaga)</option>
-                    <option value="shortage">Kamomad (inventarizatsiya)</option>
-                  </optgroup>
-                </select></div>
-              <div class="field"><label>Hujjat raqami <span class="req">*</span></label>
-                <input type="text" id="docNumber" placeholder="KR-0003"></div>
-              <div class="field"><label>Sana</label><input type="date" id="docDate"></div>
-              <div class="field"><label>TTN raqami</label>
-                <input type="text" id="ttnNumber" placeholder="TTN-55001"></div>
+            <div class="sub" id="docFormSub">Operatsiyani tanlang — forma shunga moslanadi</div></div>
+            <div class="field" style="min-width:280px;margin:0;">
+              <label>Operatsiya <span class="req">*</span></label>
+              <select id="docOperation"></select>
             </div>
           </div>
-          <div class="formsection">
-            <div class="fstitle fstitle-fact">O'lchov ma'lumotlari</div>
+          <div id="docFormBody"></div>
+          <div class="formsection" id="docCalcBox" style="display:none;">
+            <div class="fstitle fstitle-fact">Yakuniy hisob (avtomatik)</div>
             <div class="fieldgrid">
-              <div class="field"><label>Rezervuar <span class="req">*</span></label>
-                <select id="lineTank"></select></div>
-              <div class="field"><label>Hujjatdagi massa, kg <span class="req">*</span></label>
-                <input type="number" step="0.001" id="lineDocMass"></div>
-              <div class="field"><label>Sath (oldin), mm <span class="req">*</span></label>
-                <input type="number" id="lineBefore"></div>
-              <div class="field"><label>Sath (keyin), mm <span class="req">*</span></label>
-                <input type="number" id="lineAfter"></div>
-              <div class="field"><label>Zichlik, kg/m³ <span class="req">*</span></label>
-                <input type="number" step="0.001" id="lineDensity" value="745"></div>
-              <div class="field"><label>Harorat, °C</label>
-                <input type="number" step="0.1" id="lineTemp"></div>
+              <div><div class="muted">Farq (fakt − nakladnoy), kg</div>
+                <div class="num calcval" id="calcDiff">—</div></div>
+              <div><div class="muted">Me'yor, %</div>
+                <div class="num calcval" id="calcNorm">—</div></div>
+              <div><div class="muted">Ruxsat etilgan chegara, kg</div>
+                <div class="num calcval" id="calcTolerance">—</div></div>
+              <div><div class="muted">Kamomad (−) / ortiqcha (+), kg</div>
+                <div class="num calcval" id="calcExcess">—</div></div>
+              <div><div class="muted">Qabul qilinadi, kg</div>
+                <div class="num calcval" id="calcAccepted" style="color:var(--accent);">—</div></div>
             </div>
           </div>
           <div class="formfoot">
             <button class="btn primary" id="createDocBtn">Hujjatni saqlash</button>
-            <span class="muted" id="docHint">Saqlangach hujjat qoralama bo'ladi, keyin provodka qilinadi</span>
+            <span class="muted">Saqlangach hujjat qoralama bo'ladi, keyin provodka qilinadi</span>
           </div>
         </div>
         <div class="card" id="lastDocCard" style="display:none;">
@@ -233,8 +213,8 @@
               <input type="text" id="prodCode" placeholder="000002"></div>
             <div class="field"><label>Nomi <span class="req">*</span></label>
               <input type="text" id="prodName" placeholder="AI-95"></div>
-            <div class="field"><label>Zichlik, kg/m³ <span class="req">*</span></label>
-              <input type="number" step="0.001" id="prodDensity" placeholder="750"></div>
+            <div class="field"><label>Zichlik, kg/l <span class="req">*</span></label>
+              <input type="number" step="0.0001" id="prodDensity" placeholder="0.750"></div>
             <div class="field" style="justify-content:flex-end;">
               <button class="btn primary" id="addProductBtn">Qo'shish</button></div>
           </div>
@@ -283,6 +263,45 @@
             <table class="datatable"><thead><tr>
               <th class="num">Sath, mm</th><th class="num">Hajm, l</th></tr></thead>
               <tbody id="calibBody"></tbody></table></div>
+        </div>
+
+        <div class="card">
+          <div class="cardhead"><div><h2>Me'yoriy yo'qotish</h2>
+            <div class="sub">Kirim hujjatlarida ruxsat etilgan farq. Vagon uchun doimiy 0,65%</div></div></div>
+          <div class="fieldgrid" style="margin-bottom:14px;">
+            <div class="field"><label>Mahsulot <span class="req">*</span></label>
+              <select id="normProduct"></select></div>
+            <div class="field"><label>Me'yor, % <span class="req">*</span></label>
+              <input type="number" step="0.001" id="normPercent" placeholder="0.3"></div>
+            <div class="field" style="justify-content:flex-end;">
+              <button class="btn primary" id="setNormBtn">Saqlash</button></div>
+          </div>
+          <div class="tablewrap"><table class="datatable"><thead><tr>
+            <th>Mahsulot</th><th class="num">Me'yor, %</th></tr></thead>
+            <tbody id="normsBody"></tbody></table></div>
+        </div>
+
+        <div class="card">
+          <div class="cardhead"><div><h2>Forma ro'yxatlari</h2>
+            <div class="sub">Avtomobil, pritsep, haydovchi, yo'nalish, viloyat, qurilma</div></div></div>
+          <div class="fieldgrid" style="margin-bottom:14px;">
+            <div class="field"><label>Turi <span class="req">*</span></label>
+              <select id="lookupKind">
+                <option value="auto">Avtomobil</option>
+                <option value="trailer">Pritsep</option>
+                <option value="driver">Haydovchi</option>
+                <option value="place">Yo'nalish / joy</option>
+                <option value="region">Viloyat</option>
+                <option value="installation">Qurilma</option>
+              </select></div>
+            <div class="field"><label>Qiymat <span class="req">*</span></label>
+              <input type="text" id="lookupValue" placeholder="01 A 123 BC"></div>
+            <div class="field" style="justify-content:flex-end;">
+              <button class="btn primary" id="addLookupBtn">Qo'shish</button></div>
+          </div>
+          <div class="tablewrap"><table class="datatable"><thead><tr>
+            <th>Turi</th><th>Qiymat</th><th></th></tr></thead>
+            <tbody id="lookupsBody"></tbody></table></div>
         </div>
 
         <div class="card">

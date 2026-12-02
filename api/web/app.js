@@ -124,6 +124,7 @@ async function enterApp() {
   $('shell').style.display = 'grid';
   $('userBadge').textContent = `${me.full_name} · ${me.role}`;
   await Promise.all([loadShift(), loadTanks(), loadShifts()]);
+  await loadFormData();
   await loadDocuments();
   setupRefsTab();
 }
@@ -215,52 +216,185 @@ async function loadTanks() {
       </tr>`).join('')
       : '<tr class="emptyrow"><td colspan="4">Rezervuarlar yo\'q</td></tr>';
 
-    $('lineTank').innerHTML = data
-      .map(t => `<option value="${t.id}">${t.code}${t.product ? ' · ' + t.product : ''}</option>`)
-      .join('');
+    // Forma ochiq bo'lsa, rezervuar ro'yxati yangilansin
+    if (formSpec && $('docFormBody').innerHTML) renderDocForm();
   } catch (error) { toast(error.message, 'danger'); }
 }
 
-/* ---------- hujjatlar ---------- */
+/* ---------- hujjatlar: forma spetsifikatsiyadan quriladi ---------- */
+
+let formSpec = null;          // serverdan kelgan operatsiya ta'riflari
+let products = [];
+let counterparties = [];
+let lookups = {};             // {kind: [value, ...]}
+let lossNorms = {};           // {product_id: percent}
+
+async function loadFormData() {
+  try {
+    const [spec, prod, cps, lk, norms] = await Promise.all([
+      api('/documents/form-spec'), api('/refs/products'), api('/refs/counterparties'),
+      api('/refs/lookups'), api('/refs/loss-norms'),
+    ]);
+    formSpec = spec.data;
+    products = prod.data;
+    counterparties = cps.data;
+    lookups = {};
+    lk.data.forEach(i => { (lookups[i.kind] = lookups[i.kind] || []).push(i.value); });
+    lossNorms = {};
+    norms.data.forEach(n => { lossNorms[n.product_id] = Number(n.percent); });
+
+    const groups = { kirim: [], chiqim: [] };
+    formSpec.operations.forEach(o => {
+      groups[o.direction === 1 ? 'kirim' : 'chiqim'].push(
+        `<option value="${o.key}">${o.label.replace(/^(Kirim|Chiqim) — /, '')}</option>`);
+    });
+    $('docOperation').innerHTML =
+      `<optgroup label="Kirim">${groups.kirim.join('')}</optgroup>` +
+      `<optgroup label="Chiqim">${groups.chiqim.join('')}</optgroup>`;
+    renderDocForm();
+  } catch (error) { toast(error.message, 'danger'); }
+}
+
+/** Forma allaqachon chizilgan bo'lsa, yangi spravochnik qiymatlari bilan yangilaymiz. */
+function refreshDocForm() {
+  if (formSpec && $('docFormBody') && $('docFormBody').innerHTML) renderDocForm();
+}
+
+function currentOperation() {
+  return formSpec && formSpec.operations.find(o => o.key === $('docOperation').value);
+}
+
+/** Bitta maydonni chizadi. Maydon turi spetsifikatsiyada belgilangan. */
+function renderField(f) {
+  const id = 'f_' + f.key;
+  const req = f.required ? ' <span class="req">*</span>' : '';
+  const today = new Date().toISOString().slice(0, 10);
+  let control;
+
+  if (f.type === 'textarea') {
+    control = `<textarea id="${id}" rows="2"></textarea>`;
+  } else if (f.type === 'select') {
+    control = `<select id="${id}">` + f.options.map(o =>
+      `<option value="${o.value}" ${o.value === f.default ? 'selected' : ''}>${o.label}</option>`
+    ).join('') + '</select>';
+  } else if (f.type === 'tank') {
+    control = `<select id="${id}">` + tanks.filter(t => t.status === 'active').map(t =>
+      `<option value="${t.id}">${t.code}${t.product ? ' · ' + t.product : ''}</option>`
+    ).join('') + '</select>';
+  } else if (f.type === 'product') {
+    control = `<select id="${id}"><option value="">— rezervuar mahsuloti —</option>` +
+      products.map(p => `<option value="${p.id}">${p.name}</option>`).join('') + '</select>';
+  } else if (f.type === 'counterparty') {
+    control = `<select id="${id}"><option value="">— tanlang —</option>` +
+      counterparties.map(x => `<option value="${x.id}">${x.name}</option>`).join('') + '</select>';
+  } else if (f.type === 'lookup') {
+    // Ro'yxatdan tanlash yoki qo'lda yozish (datalist)
+    const items = lookups[f.ref] || [];
+    control = `<input type="text" id="${id}" list="dl_${f.ref}" autocomplete="off">` +
+      `<datalist id="dl_${f.ref}">${items.map(v => `<option value="${v}">`).join('')}</datalist>`;
+  } else if (f.type === 'date') {
+    control = `<input type="date" id="${id}" value="${f.default === 'today' ? today : ''}">`;
+  } else if (f.type === 'number') {
+    control = `<input type="number" id="${id}" step="${f.step || '0.001'}">`;
+  } else {
+    control = `<input type="text" id="${id}">`;
+  }
+  return `<div class="field"><label>${f.label}${req}</label>${control}</div>`;
+}
+
+function renderDocForm() {
+  const op = currentOperation();
+  if (!op) return;
+  $('docFormSub').textContent = op.label;
+  $('docFormBody').innerHTML = op.groups.map(g => `
+    <div class="formsection">
+      <div class="fstitle ${g.variant === 'doc' ? 'fstitle-doc' : (g.variant === 'fact' ? 'fstitle-fact' : '')}">${g.title}</div>
+      <div class="fieldgrid">${g.fields.map(renderField).join('')}</div>
+    </div>`).join('');
+
+  // Nakladnoy va fakt solishtiriladigan turlarda yakuniy hisob ko'rsatiladi
+  const comparing = op.compare === 'doc_fact';
+  $('docCalcBox').style.display = comparing ? '' : 'none';
+  if (comparing) {
+    ['doc_mass_kg', 'fact_mass_kg', 'tank_id', 'product_id'].forEach(key => {
+      const el = $('f_' + key);
+      if (el) el.addEventListener('input', recalcPreview);
+      if (el) el.addEventListener('change', recalcPreview);
+    });
+    recalcPreview();
+  }
+}
+
+/** Serverdagi qoida bilan bir xil hisob — operator natijani saqlashdan oldin ko'radi. */
+function recalcPreview() {
+  const op = currentOperation();
+  if (!op || op.compare !== 'doc_fact') return;
+  const val = key => { const el = $('f_' + key); return el && el.value !== '' ? Number(el.value) : null; };
+  const docKg = val('doc_mass_kg'), factKg = val('fact_mass_kg');
+
+  let norm = 0;
+  if (op.operation === 'wagon') {
+    norm = Number(formSpec.vagon_norm_pct);
+  } else {
+    const productId = val('product_id') ||
+      (tanks.find(t => String(t.id) === $('f_tank_id')?.value) || {}).product_id;
+    norm = lossNorms[productId] || 0;
+  }
+  const set = (id, v, digits = 3) => { $(id).textContent = v === null ? '—' : fmt(v, digits); };
+
+  if (docKg === null || factKg === null) {
+    ['calcDiff', 'calcTolerance', 'calcExcess', 'calcAccepted'].forEach(id => set(id, null));
+    set('calcNorm', norm);
+    return;
+  }
+  const diff = factKg - docKg;
+  const tolerance = docKg * norm / 100;
+  const within = Math.abs(diff) <= tolerance;
+  const excess = within ? 0 : diff - (diff > 0 ? tolerance : -tolerance);
+  set('calcDiff', diff); set('calcNorm', norm); set('calcTolerance', tolerance);
+  set('calcExcess', excess); set('calcAccepted', within ? docKg : factKg);
+  $('calcExcess').style.color = excess === 0 ? '' : 'var(--danger)';
+}
 
 async function createDocument() {
-  const body = {
-    operation: $('docOperation').value,
-    number: $('docNumber').value.trim(),
-    doc_date: $('docDate').value || null,
-    ttn_number: $('ttnNumber').value.trim() || null,
-    lines: [{
-      tank_id: Number($('lineTank').value),
-      doc_mass_kg: Number($('lineDocMass').value),
-      level_before_mm: Number($('lineBefore').value),
-      level_after_mm: Number($('lineAfter').value),
-      density: Number($('lineDensity').value),
-      temperature_c: $('lineTemp').value === '' ? null : Number($('lineTemp').value),
-    }],
-  };
-  if (!body.number) { toast('Hujjat raqamini kiriting', 'danger'); return; }
+  const op = currentOperation();
+  if (!op) { toast('Operatsiyani tanlang', 'danger'); return; }
+
+  const body = { operation: op.key };
+  const numeric = new Set(['tank_id', 'product_id', 'counterparty_id', 'fill_height_mm']);
+  op.groups.forEach(g => g.fields.forEach(f => {
+    const el = $('f_' + f.key);
+    if (!el) return;
+    const raw = el.value.trim();
+    if (raw === '') return;
+    body[f.key] = (f.type === 'number' || numeric.has(f.key)) ? Number(raw) : raw;
+  }));
 
   try {
     const { data } = await api('/documents', { method: 'POST', body: JSON.stringify(body) });
     toast(`${data.number} qoralama sifatida saqlandi`, 'success');
     showLastDocument(data);
-    $('docNumber').value = ''; $('ttnNumber').value = '';
-    $('lineDocMass').value = ''; $('lineBefore').value = ''; $('lineAfter').value = '';
+    renderDocForm();                              // formani tozalaymiz
     await Promise.all([loadDocuments(), loadShift()]);
   } catch (error) { toast(error.message, 'danger'); }
 }
 
 function showLastDocument(doc) {
   const line = doc.lines[0] || {};
+  const row = (label, value) => value === null || value === undefined ? '' :
+    `<div><div class="muted">${label}</div><div class="num" style="text-align:left;">${fmt(value)}</div></div>`;
   $('lastDocCard').style.display = '';
   $('lastDocBody').innerHTML = `
     <div class="fieldgrid" style="margin-bottom:14px;">
       <div><div class="muted">Raqam</div><div>${doc.number}</div></div>
       <div><div class="muted">Holat</div><div><span class="status-chip ${doc.status}">${STATUSES[doc.status] || doc.status}</span></div></div>
-      <div><div class="muted">Hisoblangan hajm, l</div><div class="num" style="text-align:left;">${fmt(line.volume_l)}</div></div>
-      <div><div class="muted">Hisoblangan massa, kg</div><div class="num" style="text-align:left;">${fmt(line.mass_kg)}</div></div>
-      <div><div class="muted">Hujjatdagi massa, kg</div><div class="num" style="text-align:left;">${fmt(line.doc_mass_kg)}</div></div>
-      <div><div class="muted">Tafovut, %</div><div class="num" style="text-align:left;">${fmt(line.deviation_pct)}</div></div>
+      ${row('Nakladnoy bo\'yicha, kg', line.doc_mass_kg)}
+      ${row('Fakt bo\'yicha, kg', line.fact_mass_kg)}
+      ${row('Farq, kg', line.diff_kg)}
+      ${row('Chegara, kg', line.tolerance_kg)}
+      ${row('Kamomad / ortiqcha, kg', line.shortage_surplus_kg)}
+      ${row('Qabul qilindi, kg', line.accepted_kg)}
+      ${row('Hajm, litr', line.volume_l)}
     </div>
     <button class="btn primary" onclick="postDocument(${doc.document_id})">Provodka qilish</button>`;
 }
@@ -328,8 +462,73 @@ function setupRefsTab() {
   if (isAdmin) loadRefs();
 }
 
+const LOOKUP_LABELS = { auto: 'Avtomobil', trailer: 'Pritsep', driver: 'Haydovchi',
+                        place: "Yo'nalish / joy", region: 'Viloyat', installation: 'Qurilma' };
+
 async function loadRefs() {
-  await Promise.all([loadProducts(), loadRefTanks(), loadCounterparties()]);
+  await Promise.all([loadProducts(), loadRefTanks(), loadCounterparties(),
+                     loadNorms(), loadLookups()]);
+}
+
+async function loadNorms() {
+  try {
+    const { data } = await api('/refs/loss-norms');
+    lossNorms = {};
+    data.forEach(n => { lossNorms[n.product_id] = Number(n.percent); });
+    $('normsBody').innerHTML = data.length ? data.map(n =>
+      `<tr><td>${n.product}</td><td class="num">${fmt(n.percent)}</td></tr>`).join('')
+      : '<tr class="emptyrow"><td colspan="2">Me\'yor belgilanmagan — farq 0% deb hisoblanadi</td></tr>';
+    $('normProduct').innerHTML = products
+      .map(p => `<option value="${p.id}">${p.name}</option>`).join('');
+    refreshDocForm();
+  } catch (error) { toast(error.message, 'danger'); }
+}
+
+async function setNorm() {
+  const productId = Number($('normProduct').value);
+  const percent = $('normPercent').value;
+  if (!productId || percent === '') { toast("Mahsulot va me'yorni kiriting", 'danger'); return; }
+  try {
+    await api('/refs/loss-norms', { method: 'PUT',
+      body: JSON.stringify({ product_id: productId, percent: Number(percent) }) });
+    toast("Me'yor saqlandi", 'success');
+    $('normPercent').value = '';
+    await loadNorms();
+  } catch (error) { toast(error.message, 'danger'); }
+}
+
+async function loadLookups() {
+  try {
+    const { data } = await api('/refs/lookups');
+    lookups = {};
+    data.forEach(i => { (lookups[i.kind] = lookups[i.kind] || []).push(i.value); });
+    $('lookupsBody').innerHTML = data.length ? data.map(i => `
+      <tr><td>${LOOKUP_LABELS[i.kind] || i.kind}</td><td>${i.value}</td>
+      <td style="width:1%;"><button class="btn sm danger" onclick="removeLookup(${i.id}, '${i.value.replace(/'/g, "\\'")}')">Olib tashlash</button></td></tr>`).join('')
+      : '<tr class="emptyrow"><td colspan="3">Ro\'yxat bo\'sh</td></tr>';
+    refreshDocForm();
+  } catch (error) { toast(error.message, 'danger'); }
+}
+
+async function addLookup() {
+  const value = $('lookupValue').value.trim();
+  if (!value) { toast('Qiymatni kiriting', 'danger'); return; }
+  try {
+    await api('/refs/lookups', { method: 'POST',
+      body: JSON.stringify({ kind: $('lookupKind').value, value }) });
+    toast("Qo'shildi", 'success');
+    $('lookupValue').value = '';
+    await loadLookups();
+  } catch (error) { toast(error.message, 'danger'); }
+}
+
+async function removeLookup(id, value) {
+  if (!confirm(`"${value}" ro'yxatdan olib tashlansinmi?`)) return;
+  try {
+    await api(`/refs/lookups/${id}`, { method: 'DELETE' });
+    toast('Olib tashlandi', 'success');
+    await loadLookups();
+  } catch (error) { toast(error.message, 'danger'); }
 }
 
 async function loadProducts() {
@@ -360,6 +559,7 @@ async function addProduct() {
     toast(`${body.name} qo'shildi`, 'success');
     $('prodCode').value = ''; $('prodName').value = ''; $('prodDensity').value = '';
     await loadProducts();
+    await loadNorms();
   } catch (error) { toast(error.message, 'danger'); }
 }
 
@@ -496,14 +696,16 @@ $('refreshDocs').addEventListener('click', loadDocuments);
 $('filterStatus').addEventListener('change', loadDocuments);
 $('filterOperation').addEventListener('change', loadDocuments);
 $('createDocBtn').addEventListener('click', createDocument);
+$('docOperation').addEventListener('change', renderDocForm);
 $('addProductBtn').addEventListener('click', addProduct);
 $('addTankBtn').addEventListener('click', addTank);
 $('addCpBtn').addEventListener('click', addCounterparty);
 $('templateBtn').addEventListener('click', downloadTemplate);
 $('uploadCalibBtn').addEventListener('click', uploadCalibration);
 $('showCalibBtn').addEventListener('click', showCalibration);
+$('setNormBtn').addEventListener('click', setNorm);
+$('addLookupBtn').addEventListener('click', addLookup);
 
-$('docDate').value = new Date().toISOString().slice(0, 10);
 $('calibDate').value = new Date().toISOString().slice(0, 10);
 
 // Sahifa yangilansa ham sessiya saqlanib qolsin

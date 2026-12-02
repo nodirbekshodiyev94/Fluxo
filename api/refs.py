@@ -18,7 +18,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from auth import CurrentUser, get_current_user, require_admin
 from common import db_error_text, resolve_depot
 from database import get_session
-from models import AuditLog, Counterparty, Depot, Product, Tank, TankCalibration
+from models import (AuditLog, Counterparty, Depot, LookupValue, LossNorm, Product,
+                    Tank, TankCalibration)
 
 router = APIRouter(prefix="/refs", tags=["refs"])
 
@@ -37,12 +38,12 @@ def audit(user: CurrentUser, entity: str, entity_id: int, action: str, changes: 
 class ProductIn(BaseModel):
     code_1c: str = Field(min_length=1, max_length=50, description="1C dagi kod")
     name: str = Field(min_length=1, max_length=120)
-    density: Decimal = Field(gt=0, le=2000, description="Zichlik, kg/m3")
+    density: Decimal = Field(gt=0, lt=10, description="Zichlik, kg/l (masalan, 0.745)")
 
 
 class ProductPatch(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
-    density: Decimal | None = Field(default=None, gt=0, le=2000)
+    density: Decimal | None = Field(default=None, gt=0, lt=10)
 
 
 class ProductOut(BaseModel):
@@ -512,3 +513,148 @@ async def list_depots(session: AsyncSession = Depends(get_session),
                       user: CurrentUser = Depends(get_current_user)):
     rows = (await session.scalars(select(Depot).order_by(Depot.name))).all()
     return [DepotOut(id=d.id, code=d.code, name=d.name, is_active=d.is_active) for d in rows]
+
+
+# ---------------------------------------------------------------------------
+# Me'yoriy yo'qotish: mahsulot bo'yicha ruxsat etilgan farq foizi
+# ---------------------------------------------------------------------------
+class LossNormIn(BaseModel):
+    product_id: int
+    percent: Decimal = Field(ge=0, le=100, description="Me'yor, %")
+    depot_id: int | None = None
+
+
+class LossNormOut(BaseModel):
+    id: int
+    depot_id: int
+    product_id: int
+    product: str
+    percent: Decimal
+
+
+@router.get("/loss-norms", response_model=list[LossNormOut])
+async def list_loss_norms(depot_id: int | None = None,
+                          session: AsyncSession = Depends(get_session),
+                          user: CurrentUser = Depends(get_current_user)):
+    """Me'yorlar ro'yxati. Me'yori yo'q mahsulot uchun farq 0% deb hisoblanadi."""
+    resolved = await resolve_depot(session, user, depot_id)
+    rows = (await session.execute(
+        select(LossNorm, Product.name)
+        .join(Product, Product.id == LossNorm.product_id)
+        .where(LossNorm.depot_id == resolved)
+        .order_by(Product.name)
+    )).all()
+    return [LossNormOut(id=r.LossNorm.id, depot_id=r.LossNorm.depot_id,
+                        product_id=r.LossNorm.product_id, product=r.name,
+                        percent=r.LossNorm.percent) for r in rows]
+
+
+@router.put("/loss-norms", response_model=LossNormOut)
+async def set_loss_norm(data: LossNormIn,
+                        session: AsyncSession = Depends(get_session),
+                        admin: CurrentUser = Depends(require_admin)):
+    """Mahsulot uchun me'yorni o'rnatadi yoki yangilaydi.
+
+    Me'yor o'zgarishi eski hujjatlarga ta'sir qilmaydi: ularda qo'llanilgan
+    foiz va hisoblangan natija hujjat qatorida saqlangan.
+    """
+    try:
+        async with session.begin():
+            depot_id = await resolve_depot(session, admin, data.depot_id)
+            product = await session.scalar(
+                select(Product).where(Product.id == data.product_id))
+            if product is None:
+                raise HTTPException(404, f"{data.product_id} raqamli mahsulot topilmadi")
+
+            norm = await session.scalar(
+                select(LossNorm).where(LossNorm.depot_id == depot_id,
+                                       LossNorm.product_id == data.product_id)
+                .with_for_update())
+            if norm is None:
+                norm = LossNorm(depot_id=depot_id, product_id=data.product_id,
+                                percent=data.percent)
+                session.add(norm)
+                action, changes = "loss_norm_created", {"percent": str(data.percent)}
+            else:
+                action = "loss_norm_updated"
+                changes = {"percent": {"old": str(norm.percent), "new": str(data.percent)}}
+                norm.percent = data.percent
+            await session.flush()
+            session.add(audit(admin, "loss_norms", norm.id, action,
+                              {"product": product.name, **changes}))
+            await session.refresh(norm)
+            result = LossNormOut(id=norm.id, depot_id=norm.depot_id,
+                                 product_id=norm.product_id, product=product.name,
+                                 percent=norm.percent)
+    except DBAPIError as error:
+        raise HTTPException(409, db_error_text(error))
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Yordamchi ro'yxatlar: avtomobil, pritsep, haydovchi, joy, viloyat, qurilma
+# ---------------------------------------------------------------------------
+LOOKUP_KINDS = ("auto", "trailer", "driver", "place", "region", "installation")
+
+
+class LookupIn(BaseModel):
+    kind: str = Field(description=" | ".join(LOOKUP_KINDS))
+    value: str = Field(min_length=1, max_length=200)
+
+
+class LookupOut(BaseModel):
+    id: int
+    kind: str
+    value: str
+
+
+def check_lookup_kind(kind: str | None) -> None:
+    if kind is not None and kind not in LOOKUP_KINDS:
+        raise HTTPException(422, f"kind quyidagilardan biri: {', '.join(LOOKUP_KINDS)}")
+
+
+@router.get("/lookups", response_model=list[LookupOut])
+async def list_lookups(kind: str | None = None,
+                       session: AsyncSession = Depends(get_session),
+                       user: CurrentUser = Depends(get_current_user)):
+    """Forma tanlovlari uchun ro'yxatlar. `kind` berilmasa — hammasi."""
+    check_lookup_kind(kind)
+    stmt = select(LookupValue).where(LookupValue.is_active).order_by(
+        LookupValue.kind, LookupValue.value)
+    if kind:
+        stmt = stmt.where(LookupValue.kind == kind)
+    rows = (await session.scalars(stmt)).all()
+    return [LookupOut(id=r.id, kind=r.kind, value=r.value) for r in rows]
+
+
+@router.post("/lookups", response_model=LookupOut, status_code=201)
+async def create_lookup(data: LookupIn,
+                        session: AsyncSession = Depends(get_session),
+                        admin: CurrentUser = Depends(require_admin)):
+    check_lookup_kind(data.kind)
+    try:
+        async with session.begin():
+            item = LookupValue(kind=data.kind, value=data.value.strip())
+            session.add(item)
+            await session.flush()
+            session.add(audit(admin, "lookup_values", item.id, "lookup_created",
+                              {"kind": item.kind, "value": item.value}))
+    except DBAPIError as error:
+        raise HTTPException(409, db_error_text(error))
+    return LookupOut(id=item.id, kind=item.kind, value=item.value)
+
+
+@router.delete("/lookups/{lookup_id}", status_code=204)
+async def deactivate_lookup(lookup_id: int,
+                            session: AsyncSession = Depends(get_session),
+                            admin: CurrentUser = Depends(require_admin)):
+    """Ro'yxatdan olib tashlaydi (yozuv o'chirilmaydi: eski hujjatlarda ishlatilgan)."""
+    async with session.begin():
+        item = await session.scalar(
+            select(LookupValue).where(LookupValue.id == lookup_id).with_for_update())
+        if item is None:
+            raise HTTPException(404, f"{lookup_id} raqamli yozuv topilmadi")
+        item.is_active = False
+        session.add(audit(admin, "lookup_values", item.id, "lookup_deactivated",
+                          {"kind": item.kind, "value": item.value}))
+    return None

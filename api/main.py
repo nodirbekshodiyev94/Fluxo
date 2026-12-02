@@ -14,10 +14,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth import CurrentUser, get_current_user, require_admin, router as auth_router
 from common import db_error_text
+from doc_spec import (
+    OPERATIONS as OP_SPEC, OPERATION_KEYS, VAGON_NORM_PCT, allowed_fields,
+    calculate, required_fields,
+)
 from database import get_session
 from models import (
-    AuditLog, DiscrepancyApproval, Document, DocumentLine, Measurement,
-    MovementLedger, Product, Role, Shift, Tank, User,
+    AuditLog, Counterparty, DiscrepancyApproval, Document, DocumentLine, LossNorm,
+    Measurement, MovementLedger, Product, Role, Shift, Tank, User,
 )
 from refs import router as refs_router
 from shifts import router as shifts_router
@@ -52,9 +56,11 @@ DISCREPANCY_LIMIT_PCT = Decimal("0.5")
 class TankOut(BaseModel):
     id: int
     code: str
+    product_id: int | None
     product: str | None
     capacity_l: Decimal
     balance_kg: Decimal
+    status: str
 
 
 class VolumeOut(BaseModel):
@@ -112,9 +118,11 @@ async def list_tanks(session: AsyncSession = Depends(get_session),
         select(
             Tank.id,
             Tank.code,
+            Tank.product_id,
             Product.name.label("product"),
             Tank.capacity_l,
             func.coalesce(latest_balance, 0).label("balance_kg"),
+            Tank.status,
         )
         .outerjoin(Product, Product.id == Tank.product_id)
         .order_by(Tank.code)
@@ -247,8 +255,10 @@ async def post_document(document_id: int, session: AsyncSession = Depends(get_se
 
             lines = await load_lines(session, doc)
             deviation = max_deviation(lines)
+            # Me'yordan oshgan kamomad yoki ortiqcha bo'lsa — administrator qarori kerak
+            exceeds_norm = any(l.shortage_surplus_kg for l in lines)
 
-            if deviation is not None and abs(deviation) > DISCREPANCY_LIMIT_PCT:
+            if exceeds_norm:
                 # Provodka qilmaymiz, faqat holatni o'zgartiramiz (bu o'zgarish saqlanadi)
                 doc.status = "pending_approval"
                 needs_approval = True
@@ -276,63 +286,79 @@ async def post_document(document_id: int, session: AsyncSession = Depends(get_se
 # ---------------------------------------------------------------------------
 # Hujjat yaratish (zamerlar asosida)
 # ---------------------------------------------------------------------------
-# Operatsiya turlari: har biri qaysi hujjat turiga va yo'nalishga mos kelishi
-# (direction: +1 kirim, -1 chiqim). Prototip menyusidagi bo'limlar bilan bir xil.
-OPERATIONS: dict[str, dict] = {
-    "receipt_auto":    {"doc_type": "receipt",   "operation": "auto",     "direction": 1,
-                        "label": "Kirim — avtotransport"},
-    "receipt_wagon":   {"doc_type": "receipt",   "operation": "wagon",    "direction": 1,
-                        "label": "Kirim — vagon"},
-    "receipt_unit":    {"doc_type": "receipt",   "operation": "unit",     "direction": 1,
-                        "label": "Kirim — ustanovkadan (zavoddan)"},
-    "surplus":         {"doc_type": "inventory", "operation": "surplus",  "direction": 1,
-                        "label": "Kirim — ortiqcha (inventarizatsiya)"},
-    "shipment_auto":   {"doc_type": "shipment",  "operation": "auto",     "direction": -1,
-                        "label": "Chiqim — avtotransport"},
-    "shipment_wagon":  {"doc_type": "shipment",  "operation": "wagon",    "direction": -1,
-                        "label": "Chiqim — vagon"},
-    "shipment_unit":   {"doc_type": "shipment",  "operation": "unit",     "direction": -1,
-                        "label": "Chiqim — ustanovkaga (zavodga)"},
-    "shortage":        {"doc_type": "inventory", "operation": "shortage", "direction": -1,
-                        "label": "Chiqim — kamomad (inventarizatsiya)"},
+# Hujjat raqami avtomatik hosil qilinadi: operatsiya prefiksi + sana + tartib raqam
+NUMBER_PREFIX = {
+    "receipt_auto": "KR-AV", "shipment_auto": "CH-AV",
+    "receipt_wagon": "KR-VG", "shipment_wagon": "CH-VG",
+    "receipt_unit": "KR-QR", "shipment_unit": "CH-QR",
+    "surplus": "ORT", "shortage": "KAM",
 }
-OperationKey = Literal["receipt_auto", "receipt_wagon", "receipt_unit", "surplus",
-                       "shipment_auto", "shipment_wagon", "shipment_unit", "shortage"]
-
-
-class LineIn(BaseModel):
-    tank_id: int
-    doc_mass_kg: Decimal = Field(gt=0, description="TTN bo'yicha massa, kg")
-    level_before_mm: int = Field(ge=0, description="Operatsiyadan oldingi sath, mm")
-    level_after_mm: int = Field(ge=0, description="Operatsiyadan keyingi sath, mm")
-    density: Decimal = Field(gt=0, description="O'lchangan zichlik, kg/m3")
-    temperature_c: Decimal | None = Field(default=None, ge=-60, le=100)
+OperationKey = Literal[OPERATION_KEYS]      # type: ignore[valid-type]
 
 
 class DocumentIn(BaseModel):
-    operation: OperationKey = Field(
-        description="Operatsiya turi. Hujjat turi va yo'nalish shundan kelib chiqadi")
-    number: str = Field(min_length=1, max_length=50)
-    doc_date: date | None = None              # bo'sh bo'lsa — bugungi sana
-    ttn_number: str | None = None
-    lines: list[LineIn] = Field(min_length=1)
+    """Hujjat ma'lumotlari.
+
+    Maydonlar to'plami operatsiyaga bog'liq: ruxsat etilganlari
+    GET /documents/form-spec da ko'rsatilgan. Mos kelmaydigan maydon
+    yuborilsa, so'rov rad etiladi.
+    """
+    model_config = {"extra": "forbid"}
+
+    operation: OperationKey
+    tank_id: int
+    product_id: int | None = Field(default=None, description="Bo'sh bo'lsa — rezervuar mahsuloti")
+    doc_date: date | None = None
+    number: str | None = Field(default=None, max_length=50,
+                               description="Bo'sh bo'lsa — avtomatik hosil qilinadi")
+
+    # Sarlavha maydonlari (operatsiyaga qarab ishlatiladi)
+    ref_number: str | None = Field(default=None, max_length=50)
+    ref_date: date | None = None
+    cargo_status: Literal["on_road", "arrived"] | None = None
+    counterparty_id: int | None = None
+    from_place: str | None = Field(default=None, max_length=200)
+    destination: str | None = Field(default=None, max_length=200)
+    region: str | None = Field(default=None, max_length=100)
+    auto_number: str | None = Field(default=None, max_length=50)
+    trailer_number: str | None = Field(default=None, max_length=50)
+    driver: str | None = Field(default=None, max_length=150)
+    wagon_number: str | None = Field(default=None, max_length=50)
+    wagon_type: str | None = Field(default=None, max_length=50)
+    tare_kg: Decimal | None = Field(default=None, ge=0)
+    tonnage: Decimal | None = Field(default=None, ge=0)
+    date_departed: date | None = None
+    date_arrived: date | None = None
+    installation_name: str | None = Field(default=None, max_length=150)
+    cause_type: str | None = Field(default=None, max_length=50)
+    note: str | None = Field(default=None, max_length=1000)
+
+    # Miqdorlar
+    doc_mass_kg: Decimal | None = Field(default=None, ge=0)
+    doc_density: Decimal | None = Field(default=None, gt=0, lt=10, description="kg/l")
+    doc_volume_l: Decimal | None = Field(default=None, ge=0)
+    fact_mass_kg: Decimal | None = Field(default=None, ge=0)
+    fact_density: Decimal | None = Field(default=None, gt=0, lt=10, description="kg/l")
+    fact_volume_l: Decimal | None = Field(default=None, ge=0)
+    fill_height_mm: int | None = Field(default=None, ge=0)
+    temperature_c: Decimal | None = Field(default=None, ge=-60, le=100)
 
     model_config = {
+        "extra": "forbid",
         "json_schema_extra": {
             "examples": [{
                 "operation": "receipt_auto",
-                "number": "KR-0002",
-                "ttn_number": "TTN-55001",
-                "lines": [{
-                    "tank_id": 1,
-                    "doc_mass_kg": 3080,
-                    "level_before_mm": 730,
-                    "level_after_mm": 1130,
-                    "density": 745,
-                    "temperature_c": 17.5,
-                }],
+                "tank_id": 1,
+                "ref_number": "TTN-55001",
+                "cargo_status": "arrived",
+                "auto_number": "01 A 123 BC",
+                "driver": "Aziz Karimov",
+                "doc_mass_kg": 20000,
+                "doc_density": 0.745,
+                "fact_mass_kg": 19950,
+                "fact_density": 0.745,
             }]
-        }
+        },
     }
 
 
@@ -343,6 +369,12 @@ class LineOut(BaseModel):
     mass_kg: Decimal
     doc_mass_kg: Decimal
     deviation_pct: Decimal
+    fact_mass_kg: Decimal | None = None
+    diff_kg: Decimal | None = None
+    norm_pct: Decimal | None = None
+    tolerance_kg: Decimal | None = None
+    shortage_surplus_kg: Decimal | None = None
+    accepted_kg: Decimal | None = None
 
 
 class DocumentOut(BaseModel):
@@ -358,119 +390,178 @@ class DocumentOut(BaseModel):
 THREE_PLACES = Decimal("0.001")
 
 
+async def next_document_number(session: AsyncSession, operation: str,
+                              depot_id: int, doc_date: date) -> str:
+    """Kunlik tartib raqam bilan hujjat raqamini hosil qiladi: KR-AV-261202-001."""
+    prefix = f"{NUMBER_PREFIX[operation]}-{doc_date:%y%m%d}"
+    used = await session.scalar(
+        select(func.count()).select_from(Document)
+        .where(Document.depot_id == depot_id, Document.number.like(f"{prefix}-%"))
+    ) or 0
+    return f"{prefix}-{used + 1:03d}"
+
+
+async def norm_percent(session: AsyncSession, operation: str,
+                       depot_id: int, product_id: int) -> Decimal:
+    """Qo'llaniladigan me'yor foizi: vagonda doimiy, avtotransportda mahsulot bo'yicha."""
+    rule = OP_SPEC[operation]["norm"]
+    if rule == "fixed":
+        return VAGON_NORM_PCT
+    if rule == "product":
+        percent = await session.scalar(
+            select(LossNorm.percent).where(LossNorm.depot_id == depot_id,
+                                           LossNorm.product_id == product_id))
+        return percent if percent is not None else Decimal("0")
+    return Decimal("0")
+
+
+@app.get("/documents/form-spec", tags=["documents"])
+async def form_spec(user: CurrentUser = Depends(get_current_user)):
+    """Hujjat formalarining tuzilishi: har bir operatsiya uchun maydonlar va guruhlar.
+
+    Interfeys formani shu ma'lumotdan quradi, shuning uchun yangi maydon
+    qo'shilganda faqat server tomonini o'zgartirish yetarli.
+    """
+    return {
+        "operations": [
+            {
+                "key": key,
+                "label": spec["label"],
+                "doc_type": spec["doc_type"],
+                "operation": spec["operation"],
+                "direction": spec["direction"],
+                "compare": spec["compare"],
+                "groups": spec["groups"],
+            }
+            for key, spec in OP_SPEC.items()
+        ],
+        "vagon_norm_pct": str(VAGON_NORM_PCT),
+    }
+
+
 @app.post("/documents", response_model=DocumentOut, status_code=201)
 async def create_document(data: DocumentIn, session: AsyncSession = Depends(get_session),
                           user: CurrentUser = Depends(get_current_user)):
-    """Kirim yoki chiqim hujjatini zamerlar asosida yaratish (holati: draft).
+    """Hujjat yaratish (holati: draft).
 
-    Hajm kalibrovka jadvalidan, massa esa hajm × zichlik formulasi bilan hisoblanadi.
-    Provodka qilish uchun keyin POST /documents/{document_id}/post chaqiriladi.
+    Miqdorlar nakladnoy va fakt bo'yicha kiritiladi. Farq me'yor bilan
+    solishtiriladi: me'yor ichida bo'lsa qoldiqqa nakladnoy miqdori, oshsa
+    fakt miqdori yoziladi, ortgan qism esa kamomad yoki ortiqcha sifatida saqlanadi.
     """
-    spec = OPERATIONS[data.operation]
+    spec = OP_SPEC[data.operation]
     direction = spec["direction"]
+    payload = data.model_dump(exclude_none=True)
+
+    # Operatsiyaga tegishli bo'lmagan maydonlar yuborilmasin
+    permitted = allowed_fields(data.operation) | {"operation", "tank_id", "product_id", "number"}
+    extra = set(payload) - permitted
+    if extra:
+        raise HTTPException(
+            422, f"{spec['label']} uchun mos kelmaydigan maydonlar: {', '.join(sorted(extra))}")
+    # doc_date, tank_id va product_id alohida tekshiriladi (product_id rezervuardan olinadi)
+    handled = {"doc_date", "tank_id", "product_id"}
+    missing = [f for f in required_fields(data.operation)
+               if f not in payload and f not in handled]
+    if missing:
+        raise HTTPException(422, f"Majburiy maydonlar to'ldirilmagan: {', '.join(missing)}")
 
     try:
         async with session.begin():
-            # 1) Rezervuarlarni tekshiramiz: hammasi mavjud va bitta neftbazada bo'lishi kerak
-            tank_ids = {l.tank_id for l in data.lines}
-            tanks = {
-                t.id: t
-                for t in (await session.scalars(select(Tank).where(Tank.id.in_(tank_ids)))).all()
-            }
-            missing = tank_ids - tanks.keys()
-            if missing:
-                raise HTTPException(404, f"Rezervuar topilmadi: {sorted(missing)}")
-            depot_ids = {t.depot_id for t in tanks.values()}
-            if len(depot_ids) > 1:
-                raise HTTPException(422, "Bitta hujjatdagi rezervuarlar bitta neftbazaga tegishli bo'lishi kerak")
-            depot_id = depot_ids.pop()
-            for t in tanks.values():
-                if t.product_id is None:
-                    raise HTTPException(422, f"{t.code} rezervuariga mahsulot biriktirilmagan")
+            tank = await session.scalar(select(Tank).where(Tank.id == data.tank_id))
+            if tank is None:
+                raise HTTPException(404, f"{data.tank_id} raqamli rezervuar topilmadi")
+            if user.depot_id is not None and tank.depot_id != user.depot_id:
+                raise HTTPException(403, "Bu rezervuar boshqa neftbazaga tegishli")
+            if tank.status != "active":
+                raise HTTPException(422, f"{tank.code} rezervuari '{tank.status}' holatida")
 
-            # 2) Neftbazaning ochiq smenasini topamiz
+            product_id = data.product_id or tank.product_id
+            if product_id is None:
+                raise HTTPException(
+                    422, f"{tank.code} rezervuariga mahsulot biriktirilmagan, "
+                         f"product_id ko'rsating")
+
+            if data.counterparty_id is not None:
+                exists = await session.scalar(
+                    select(Counterparty.id).where(Counterparty.id == data.counterparty_id))
+                if exists is None:
+                    raise HTTPException(404, f"{data.counterparty_id} raqamli kontragent topilmadi")
+
             shift = await session.scalar(
-                select(Shift).where(Shift.depot_id == depot_id, Shift.status == "open")
-            )
+                select(Shift).where(Shift.depot_id == tank.depot_id, Shift.status == "open"))
             if shift is None:
                 raise HTTPException(409, "Neftbazada ochiq smena yo'q. Avval smenani oching")
 
-            # 3) Hujjatning o'zi. Muallif — tizimga kirgan foydalanuvchi
+            # Hisob-kitob: nakladnoy va fakt, me'yor, qabul qilinadigan miqdor
+            norm = await norm_percent(session, data.operation, tank.depot_id, product_id)
+            try:
+                calc = calculate(data.operation, payload, norm)
+            except ValueError as error:
+                raise HTTPException(422, str(error))
+            if calc["accepted_kg"] is None or calc["accepted_kg"] <= 0:
+                raise HTTPException(422, "Qoldiqqa yoziladigan miqdor aniqlanmadi: "
+                                         "kg yoki litr va zichlikni kiriting")
+
+            doc_date = data.doc_date or date.today()
+            number = (data.number or "").strip() or await next_document_number(
+                session, data.operation, tank.depot_id, doc_date)
+
             doc = Document(
-                doc_type=spec["doc_type"],
-                operation=spec["operation"],
-                number=data.number.strip(),
-                doc_date=data.doc_date or date.today(),
-                depot_id=depot_id,
-                shift_id=shift.id,
-                ttn_number=data.ttn_number,
-                created_by=user.id,
+                doc_type=spec["doc_type"], operation=spec["operation"],
+                number=number, doc_date=doc_date, depot_id=tank.depot_id,
+                shift_id=shift.id, created_by=user.id,
+                counterparty_id=data.counterparty_id,
+                ttn_number=data.ref_number,          # orqaga moslik uchun
+                ref_number=data.ref_number, ref_date=data.ref_date,
+                cargo_status=data.cargo_status, from_place=data.from_place,
+                destination=data.destination, region=data.region,
+                auto_number=data.auto_number, trailer_number=data.trailer_number,
+                driver=data.driver, wagon_number=data.wagon_number,
+                wagon_type=data.wagon_type, tare_kg=data.tare_kg, tonnage=data.tonnage,
+                date_departed=data.date_departed, date_arrived=data.date_arrived,
+                installation_name=data.installation_name, cause_type=data.cause_type,
+                note=data.note,
             )
             session.add(doc)
-            await session.flush()          # doc.id ni olish uchun
+            await session.flush()
 
-            # 4) Har bir qator: hajm va massani hisoblaymiz, zamerlarni saqlaymiz
-            result_lines = []
-            for line in data.lines:
-                tank = tanks[line.tank_id]
-                if direction == 1 and line.level_after_mm <= line.level_before_mm:
-                    raise HTTPException(422, f"{tank.code}: kirimda keyingi sath oldingisidan katta bo'lishi kerak")
-                if direction == -1 and line.level_after_mm >= line.level_before_mm:
-                    raise HTTPException(422, f"{tank.code}: chiqimda keyingi sath oldingisidan kichik bo'lishi kerak")
+            doc_line = DocumentLine(
+                document_id=doc.id, tank_id=tank.id, product_id=product_id,
+                direction=direction,
+                doc_mass_kg=calc["doc_mass_kg"], doc_density=calc["doc_density"],
+                doc_volume_l=calc["doc_volume_l"],
+                fact_mass_kg=calc["fact_mass_kg"], fact_density=calc["fact_density"],
+                fact_volume_l=calc["fact_volume_l"],
+                fill_height_mm=calc["fill_height_mm"], temperature_c=calc["temperature_c"],
+                diff_kg=calc["diff_kg"], norm_pct=calc["norm_pct"],
+                tolerance_kg=calc["tolerance_kg"],
+                shortage_surplus_kg=calc["shortage_surplus_kg"],
+                accepted_kg=calc["accepted_kg"],
+                # Provodka va qoldiq hisobi shu ikki maydondan foydalanadi
+                calc_mass_kg=calc["accepted_kg"],
+                calc_volume_l=calc["accepted_volume_l"] or Decimal("0"),
+                no_measurements=True,
+            )
+            session.add(doc_line)
+            await session.flush()
 
-                vol_before = await session.scalar(
-                    select(func.neftbaza.calc_volume_l(tank.id, line.level_before_mm)))
-                vol_after = await session.scalar(
-                    select(func.neftbaza.calc_volume_l(tank.id, line.level_after_mm)))
-                if vol_before is None or vol_after is None:
-                    raise HTTPException(422, f"{tank.code}: sath kalibrovka jadvali chegarasidan tashqarida")
-
-                volume = abs(vol_after - vol_before)
-                mass = (volume * line.density / 1000).quantize(THREE_PLACES, ROUND_HALF_UP)
-                deviation = ((mass - line.doc_mass_kg) / line.doc_mass_kg * 100).quantize(
-                    THREE_PLACES, ROUND_HALF_UP)
-
-                doc_line = DocumentLine(
-                    document_id=doc.id,
-                    tank_id=tank.id,
-                    product_id=tank.product_id,
-                    direction=direction,
-                    doc_mass_kg=line.doc_mass_kg,
-                    calc_volume_l=volume,
-                    calc_mass_kg=mass,
-                )
-                session.add(doc_line)
-                await session.flush()      # doc_line.id ni olish uchun
-
-                for kind, level in (("before_op", line.level_before_mm), ("after_op", line.level_after_mm)):
-                    session.add(Measurement(
-                        tank_id=tank.id,
-                        shift_id=shift.id,
-                        document_line_id=doc_line.id,
-                        kind=kind,
-                        level_mm=level,
-                        temperature_c=line.temperature_c,
-                        density=line.density,
-                    ))
-
-                result_lines.append(LineOut(
-                    line_id=doc_line.id,
-                    tank=tank.code,
-                    volume_l=volume,
-                    mass_kg=mass,
-                    doc_mass_kg=line.doc_mass_kg.quantize(THREE_PLACES),
-                    deviation_pct=deviation,
-                ))
+            result_lines = [LineOut(
+                line_id=doc_line.id, tank=tank.code,
+                volume_l=doc_line.calc_volume_l, mass_kg=doc_line.calc_mass_kg,
+                doc_mass_kg=calc["doc_mass_kg"] or Decimal("0"),
+                fact_mass_kg=calc["fact_mass_kg"],
+                diff_kg=calc["diff_kg"], norm_pct=calc["norm_pct"],
+                tolerance_kg=calc["tolerance_kg"],
+                shortage_surplus_kg=calc["shortage_surplus_kg"],
+                accepted_kg=calc["accepted_kg"],
+                deviation_pct=Decimal("0"),
+            )]
     except DBAPIError as error:
         raise HTTPException(409, db_error_text(error))
 
     return DocumentOut(
-        document_id=doc.id,
-        number=doc.number,
-        doc_type=doc.doc_type,
-        operation=doc.operation,
-        status="draft",
-        shift_id=shift.id,
+        document_id=doc.id, number=doc.number, doc_type=doc.doc_type,
+        operation=doc.operation, status="draft", shift_id=doc.shift_id,
         lines=result_lines,
     )
 

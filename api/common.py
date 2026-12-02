@@ -18,6 +18,8 @@ UNIQUE_MESSAGES = {
     "users": "Bunday login allaqachon mavjud",
     "depots": "Bunday kodli neftbaza allaqachon mavjud",
     "shifts": "Neftbazada ochiq smena allaqachon bor",
+    "loss_norms": "Bu mahsulot uchun me'yor allaqachon belgilangan",
+    "lookup_values": "Bunday qiymat ro'yxatda allaqachon bor",
 }
 
 

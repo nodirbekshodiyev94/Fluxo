@@ -50,7 +50,7 @@ class Product(Base):
     id: Mapped[int] = mapped_column(Identity(always=True), primary_key=True)
     code_1c: Mapped[str]
     name: Mapped[str]
-    density: Mapped[Decimal] = mapped_column(Numeric(8, 3))
+    density: Mapped[Decimal] = mapped_column(Numeric(9, 4))        # kg/l
 
 
 class Counterparty(Base):
@@ -111,6 +111,27 @@ class Document(Base):
     status: Mapped[str] = mapped_column(server_default="draft")
     created_by: Mapped[int]
 
+    # 0003 migratsiyasi: sarlavha tafsilotlari
+    ref_number: Mapped[str | None]
+    ref_date: Mapped[date | None]
+    cargo_status: Mapped[str | None]                  # on_road | arrived
+    from_place: Mapped[str | None]
+    destination: Mapped[str | None]
+    region: Mapped[str | None]
+    auto_number: Mapped[str | None]
+    trailer_number: Mapped[str | None]
+    driver: Mapped[str | None]
+    wagon_number: Mapped[str | None]
+    wagon_type: Mapped[str | None]
+    tare_kg: Mapped[Decimal | None] = mapped_column(Numeric(14, 3))
+    tonnage: Mapped[Decimal | None] = mapped_column(Numeric(14, 3))
+    invoice_net_kg: Mapped[Decimal | None] = mapped_column(Numeric(14, 3))
+    date_departed: Mapped[date | None]
+    date_arrived: Mapped[date | None]
+    installation_name: Mapped[str | None]
+    cause_type: Mapped[str | None]
+    note: Mapped[str | None]
+
 
 class DocumentLine(Base):
     __tablename__ = "document_lines"
@@ -125,6 +146,38 @@ class DocumentLine(Base):
     calc_mass_kg: Mapped[Decimal | None] = mapped_column(Numeric(14, 3))
     no_measurements: Mapped[bool] = mapped_column(server_default="false")
 
+    # 0003 migratsiyasi: nakladnoy va fakt miqdorlari, hisoblangan natijalar
+    doc_density: Mapped[Decimal | None] = mapped_column(Numeric(9, 4))
+    doc_volume_l: Mapped[Decimal | None] = mapped_column(Numeric(14, 3))
+    fact_mass_kg: Mapped[Decimal | None] = mapped_column(Numeric(14, 3))
+    fact_density: Mapped[Decimal | None] = mapped_column(Numeric(9, 4))
+    fact_volume_l: Mapped[Decimal | None] = mapped_column(Numeric(14, 3))
+    fill_height_mm: Mapped[int | None]
+    temperature_c: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
+    diff_kg: Mapped[Decimal | None] = mapped_column(Numeric(14, 3))
+    norm_pct: Mapped[Decimal | None] = mapped_column(Numeric(6, 3))
+    tolerance_kg: Mapped[Decimal | None] = mapped_column(Numeric(14, 3))
+    shortage_surplus_kg: Mapped[Decimal | None] = mapped_column(Numeric(14, 3))
+    accepted_kg: Mapped[Decimal | None] = mapped_column(Numeric(14, 3))
+
+
+class LossNorm(Base):
+    __tablename__ = "loss_norms"
+
+    id: Mapped[int] = mapped_column(Identity(always=True), primary_key=True)
+    depot_id: Mapped[int] = mapped_column(ForeignKey("depots.id"))
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"))
+    percent: Mapped[Decimal] = mapped_column(Numeric(6, 3))
+
+
+class LookupValue(Base):
+    __tablename__ = "lookup_values"
+
+    id: Mapped[int] = mapped_column(Identity(always=True), primary_key=True)
+    kind: Mapped[str]          # auto | trailer | driver | place | region | installation
+    value: Mapped[str]
+    is_active: Mapped[bool] = mapped_column(server_default="true")
+
 
 class Measurement(Base):
     __tablename__ = "measurements"
@@ -136,7 +189,7 @@ class Measurement(Base):
     kind: Mapped[str]                       # before_op, after_op, shift_open, ...
     level_mm: Mapped[int]
     temperature_c: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
-    density: Mapped[Decimal | None] = mapped_column(Numeric(8, 3))
+    density: Mapped[Decimal | None] = mapped_column(Numeric(9, 4))   # kg/l
     measured_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
