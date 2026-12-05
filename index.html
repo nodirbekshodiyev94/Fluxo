@@ -593,78 +593,79 @@ h2 svg.icn{margin-right:7px;vertical-align:-0.13em;}
    palitrasiga qayta xaritalaydi; selector/ID'lar o'zgarmaydi.
    ========================================================= */
 :root{
-  --fluxo-primary:#101E32;
-  --fluxo-accent:#1687E8;
-  --fluxo-deep-blue:#0756B8;
+  --fluxo-primary:#0E1619;
+  --fluxo-accent:#E8A33D;        /* asosiy sariq (amber) */
+  --fluxo-deep-blue:#D08C22;     /* to'qroq sariq — tugmalar foni (nom tarixiy) */
+  --fluxo-on-accent:#1D1305;     /* sariq fon ustidagi matn */
   --fluxo-white:#FFFFFF;
-  --fluxo-background:#F4F7FB;
-  --fluxo-background-dark:#0B1117;
+  --fluxo-background:#F5F7FA;
+  --fluxo-background-dark:#0D1417;
   --fluxo-surface:#FFFFFF;
-  --fluxo-border:#DCE5EF;
-  --fluxo-text-primary:#142235;
-  --fluxo-text-secondary:#64748B;
-  --fluxo-accent-soft:rgba(22,135,232,.12);
+  --fluxo-border:#DCE1E8;
+  --fluxo-text-primary:#1B2430;
+  --fluxo-text-secondary:#5B6672;
+  --fluxo-accent-soft:rgba(232,163,61,.12);
 
   /* tungi (standart) tema */
   --bg:var(--fluxo-background-dark);
-  --bg2:#080D13;
-  --panel:#111A25;
-  --panel2:#16212F;
-  --panel3:#1B2838;
-  --border:#243447;
-  --border-soft:#1A2636;
-  --text:#E8EEF5;
-  --text-dim:#9AA8BA;
-  --text-faint:#6E7F94;
-  --accent:#2F98EE;
-  --accent-dim:#0F2A46;
-  --accent2:#4FAEF2;
-  --accent2-dim:#10283D;
-  --info:#4FAEF2;
-  --info-dim:#10283D;
+  --bg2:#0A0F12;
+  --panel:#151E23;
+  --panel2:#1B262C;
+  --panel3:#212E35;
+  --border:#28363E;
+  --border-soft:#1E2A30;
+  --text:#E9F1F3;
+  --text-dim:#8FA5AC;
+  --text-faint:#5C7178;
+  --accent:#E8A33D;
+  --accent-dim:#3A2E18;
+  --accent2:#43B3A6;
+  --accent2-dim:#173230;
+  --info:#5AA0E0;
+  --info-dim:#152A3C;
   --font-display:'Inter',sans-serif;
 }
 html[data-theme="light"]{
   --bg:var(--fluxo-background);
-  --bg2:#EAF0F7;
+  --bg2:#EAEDF2;
   --panel:var(--fluxo-surface);
-  --panel2:#F8FAFD;
-  --panel3:#EEF3F9;
+  --panel2:#F8F9FB;
+  --panel3:#EFF2F6;
   --border:var(--fluxo-border);
-  --border-soft:#E7EDF4;
+  --border-soft:#E7EAEF;
   --text:var(--fluxo-text-primary);
   --text-dim:var(--fluxo-text-secondary);
-  --text-faint:#8494A8;
-  --accent:var(--fluxo-deep-blue);
-  --accent-dim:#E3F0FD;
-  --accent2:var(--fluxo-accent);
-  --accent2-dim:#E3F0FD;
-  --info:var(--fluxo-deep-blue);
-  --info-dim:#E3F0FD;
+  --text-faint:#8B96A1;
+  --accent:#C97A1E;
+  --accent-dim:#FBEACB;
+  --accent2:#2C8478;
+  --accent2-dim:#DEF0EC;
+  --info:#2563EB;
+  --info-dim:#EAF2FB;
 }
 
 /* fon */
 body,
 html[data-theme="light"] body{
   background:
-    radial-gradient(1200px 600px at 100% -10%, rgba(22,135,232,.06), transparent),
-    radial-gradient(1000px 500px at -10% 110%, rgba(7,86,184,.05), transparent),
+    radial-gradient(1200px 600px at 100% -10%, rgba(67,179,166,.05), transparent),
+    radial-gradient(1000px 500px at -10% 110%, rgba(232,163,61,.06), transparent),
     var(--bg);
 }
-::selection{background:var(--fluxo-accent);color:#fff;}
+::selection{background:var(--fluxo-accent);color:var(--fluxo-on-accent);}
 
-/* sidebar — ikkala temada ham to'q ko'k (Fluxo navy) */
-#sidebar{background:linear-gradient(180deg,#0E1826,#0A1119 85%);}
+/* sidebar — ikkala temada ham to'q grafit (Fluxo qora) */
+#sidebar{background:linear-gradient(180deg,#101A1E,#080C0E 85%);}
 html[data-theme="light"] #sidebar{
-  --bg2:#0B1626; --panel:#16273E; --panel2:#1A2D46; --panel3:#20354F;
-  --border:#28405E; --border-soft:#1A2B42;
-  --text:#EAF1F8; --text-dim:#9DB0C6; --text-faint:#6F849C;
-  --accent:#4FAEF2;
-  background:linear-gradient(180deg,var(--fluxo-primary),#0B1626 85%);
+  --bg2:#0C1316; --panel:#162126; --panel2:#1B272D; --panel3:#212F36;
+  --border:#2C3C44; --border-soft:#1C282E;
+  --text:#E9F1F3; --text-dim:#9AADB4; --text-faint:#6E838B;
+  --accent:#E8A33D;
+  background:linear-gradient(180deg,var(--fluxo-primary),#0A1013 85%);
 }
 nav.navgroup a.navitem.active,
 .navparent.open{
-  background:linear-gradient(90deg, rgba(22,135,232,.20), rgba(22,135,232,.02));
+  background:linear-gradient(90deg, rgba(232,163,61,.20), rgba(232,163,61,.02));
 }
 
 /* ochiladigan menyu tugmalaridagi brauzer standart chegarasini olib tashlash */
@@ -686,49 +687,49 @@ nav.navgroup a.navitem.active,
 
 /* tugmalar */
 .btn.primary,
-.tabbtn.active{background:var(--fluxo-deep-blue);border-color:var(--fluxo-deep-blue);color:#fff;}
-.btn.primary:hover{background:var(--fluxo-accent);border-color:var(--fluxo-accent);box-shadow:0 4px 14px -4px rgba(22,135,232,.55);}
+.tabbtn.active{background:var(--fluxo-accent);border-color:var(--fluxo-accent);color:var(--fluxo-on-accent);font-weight:600;}
+.btn.primary:hover{background:#F0B254;border-color:#F0B254;color:var(--fluxo-on-accent);box-shadow:0 4px 14px -4px rgba(232,163,61,.55);}
 .btn:focus-visible,.auth-role-btn:focus-visible{outline:2px solid var(--fluxo-accent);outline-offset:2px;}
 
 /* login ekranidagi til tugmasi — faqat login ko'rinib turganda */
-.auth-lang-btn{position:fixed;top:16px;right:16px;z-index:510;padding:8px 12px;border-radius:6px;border:1px solid #243447;
-  background:#16212F;color:#E8EEF5;font:700 12px/1 'Inter',sans-serif;letter-spacing:.5px;cursor:pointer;transition:border-color .15s,background .15s;}
-.auth-lang-btn:hover{border-color:var(--fluxo-accent);background:rgba(22,135,232,.12);}
+.auth-lang-btn{position:fixed;top:16px;right:16px;z-index:510;padding:8px 12px;border-radius:6px;border:1px solid #28363E;
+  background:#1B262C;color:#E9F1F3;font:700 12px/1 'Inter',sans-serif;letter-spacing:.5px;cursor:pointer;transition:border-color .15s,background .15s;}
+.auth-lang-btn:hover{border-color:var(--fluxo-accent);background:rgba(232,163,61,.12);}
 .auth-lang-btn:focus-visible{outline:2px solid var(--fluxo-accent);outline-offset:2px;}
 #authOverlay[style*="none"] ~ #authLangBtn{display:none;}
 
 /* login — ekran har doim to'q: tema tokenlari shu yerda qayta e'lon qilinadi,
    aks holda kunduzgi temada to'q fon ustida to'q matn chiqib, inputlar "ishlamayotgandek" ko'rinadi */
 .auth-overlay{
-  --text:#E8EEF5; --text-dim:#9AA8BA; --text-faint:#6E7F94;
-  --panel:#111A25; --panel2:#16212F; --panel3:#1B2838;
-  --border:#243447; --border-soft:#1A2636;
-  --accent:#2F98EE; --accent2:#4FAEF2;
-  color:#E8EEF5;
+  --text:#E9F1F3; --text-dim:#8FA5AC; --text-faint:#5C7178;
+  --panel:#151E23; --panel2:#1B262C; --panel3:#212E35;
+  --border:#28363E; --border-soft:#1E2A30;
+  --accent:#E8A33D; --accent2:#43B3A6;
+  color:#E9F1F3;
 }
-.auth-field input{color:#E8EEF5;caret-color:#4FAEF2;}
-.auth-field input::placeholder{color:#6E7F94;}
-.auth-field input:-webkit-autofill{-webkit-text-fill-color:#E8EEF5;-webkit-box-shadow:0 0 0 1000px #16212F inset;}
+.auth-field input{color:#E9F1F3;caret-color:#E8A33D;}
+.auth-field input::placeholder{color:#5C7178;}
+.auth-field input:-webkit-autofill{-webkit-text-fill-color:#E9F1F3;-webkit-box-shadow:0 0 0 1000px #1B262C inset;}
 .auth-overlay{
   background:
-    radial-gradient(1200px 600px at 100% -10%, rgba(22,135,232,.12), transparent),
-    radial-gradient(1000px 500px at -10% 110%, rgba(7,86,184,.10), transparent),
+    radial-gradient(1200px 600px at 100% -10%, rgba(232,163,61,.12), transparent),
+    radial-gradient(1000px 500px at -10% 110%, rgba(67,179,166,.08), transparent),
     var(--fluxo-background-dark);
 }
-.auth-box{background:#111A25;border-color:#243447;box-shadow:0 24px 60px -16px rgba(0,0,0,.65);}
+.auth-box{background:#151E23;border-color:#28363E;box-shadow:0 24px 60px -16px rgba(0,0,0,.65);}
 .auth-logo{gap:12px;margin-bottom:24px;}
 .auth-logo .mark{width:52px;height:58px;}
-.auth-logo .name{font-family:'Inter',sans-serif;font-weight:700;font-size:32px;letter-spacing:-.8px;line-height:1;text-align:center;color:#F3F7FB;}
-.auth-logo .name small{font-family:'Inter',sans-serif;font-weight:600;font-size:10px;letter-spacing:2.6px;margin-top:9px;color:#8191A6;}
-.auth-tagline{font-size:12.5px;font-weight:500;letter-spacing:.4px;color:#4FAEF2;margin-top:-2px;}
-.auth-title{font-family:'Inter',sans-serif;font-size:15px;color:#E8EEF5;}
-.auth-sub{color:#6E7F94;}
-.auth-role-btn{background:#16212F;border-color:#243447;color:#9AA8BA;}
-.auth-role-btn .ic{color:#4FAEF2;transition:color .15s;}
-.auth-role-btn:hover{border-color:var(--fluxo-accent);background:rgba(22,135,232,.10);color:#F3F7FB;}
-.auth-role-btn:active{transform:translateY(1px);background:rgba(22,135,232,.18);}
-.auth-field input{background:#16212F;border-color:#243447;}
-.auth-field input:focus{border-color:var(--fluxo-accent);box-shadow:0 0 0 3px rgba(22,135,232,.20);}
+.auth-logo .name{font-family:'Inter',sans-serif;font-weight:700;font-size:32px;letter-spacing:-.8px;line-height:1;text-align:center;color:#F2F7F8;}
+.auth-logo .name small{font-family:'Inter',sans-serif;font-weight:600;font-size:10px;letter-spacing:2.6px;margin-top:9px;color:#83979F;}
+.auth-tagline{font-size:12.5px;font-weight:500;letter-spacing:.4px;color:#E8A33D;margin-top:-2px;}
+.auth-title{font-family:'Inter',sans-serif;font-size:15px;color:#E9F1F3;}
+.auth-sub{color:#5C7178;}
+.auth-role-btn{background:#1B262C;border-color:#28363E;color:#8FA5AC;}
+.auth-role-btn .ic{color:#E8A33D;transition:color .15s;}
+.auth-role-btn:hover{border-color:var(--fluxo-accent);background:rgba(232,163,61,.10);color:#F2F7F8;}
+.auth-role-btn:active{transform:translateY(1px);background:rgba(232,163,61,.18);}
+.auth-field input{background:#1B262C;border-color:#28363E;}
+.auth-field input:focus{border-color:var(--fluxo-accent);box-shadow:0 0 0 3px rgba(232,163,61,.20);}
 @media (max-width:420px){
   .auth-overlay{padding:16px;}
   .auth-box{padding:30px 12px 24px;}
@@ -739,6 +740,53 @@ nav.navgroup a.navitem.active,
   .auth-role-row{grid-template-columns:minmax(0,1fr);}
   .auth-role-btn{min-height:72px;padding:12px 8px;gap:6px;font-size:12.5px;}
 }
+
+/* =========================================================
+   Moddiy hisobot — yorug' "qog'oz" orolcha.
+   Jadval 1C/Excel uslubida ataylab oq qilingan, lekin karta ichidagi
+   sarlavha, label, filtr va tugmalar global (tungi) token'larni olib
+   qolgani uchun oq fonda ko'rinmay ketardi. Quyida token'lar faqat
+   .mo-card ichida kunduzgi qiymatga o'tkaziladi — tashqi tema
+   o'zgarmaydi, hisobotning bosma ko'rinishi saqlanadi.
+   ========================================================= */
+.mo-card{
+  --bg:#FFFFFF; --bg2:#F1F3F7;
+  --panel:#FFFFFF; --panel2:#F8F9FB; --panel3:#EFF2F6;
+  --border:#D1D5DB; --border-soft:#E3E7EC;
+  --text:#111827; --text-dim:#4B5563; --text-faint:#6B7280;
+  --accent:#B06E12; --accent-dim:#FBEACB;
+  --accent2:#2C8478; --accent2-dim:#DEF0EC;
+  --success:#15803D; --success-dim:#DFF3E5;
+  --danger:#C81E1E; --danger-dim:#FBE1DD;
+  --info:#1D4ED8; --info-dim:#EAF2FB;
+  --mo-grid:#1F2730;
+  --shadow-soft:0 8px 24px -6px rgba(18,33,51,.14);
+  color:var(--text);
+  color-scheme:light;
+}
+.mo-card h1,.mo-card h2,.mo-card h3,.mo-card .cardtitle,.mo-card .card-title{color:#111827;}
+.mo-card label,.mo-card .field label{color:#4B5563;}
+.mo-card .muted,.mo-card .hint,.mo-card .sub{color:#6B7280;}
+.mo-card input,.mo-card select,.mo-card textarea,
+.mo-filter .field input,.mo-filter .field select{
+  background:#FFFFFF;color:#111827;border:1px solid #D1D5DB;
+}
+.mo-card input:focus,.mo-card select:focus,.mo-card textarea:focus{
+  border-color:#B06E12;box-shadow:0 0 0 3px rgba(176,110,18,.16);outline:none;
+}
+.mo-card input::placeholder,.mo-card textarea::placeholder{color:#9CA3AF;}
+.mo-card ::-webkit-calendar-picker-indicator{filter:none;opacity:.65;}
+.mo-card .btn{background:#F3F4F6;border:1px solid #D1D5DB;color:#1F2937;}
+.mo-card .btn:hover{background:#E5E7EB;border-color:#9CA3AF;}
+.mo-card .btn:disabled{opacity:.5;}
+.mo-card .btn.primary{background:#B06E12;border-color:#B06E12;color:#FFFFFF;}
+.mo-card .btn.primary:hover{background:#C97A1E;border-color:#C97A1E;box-shadow:0 4px 14px -4px rgba(176,110,18,.45);}
+.mo-card .btn.success{background:#15803D;border-color:#15803D;color:#FFFFFF;}
+.mo-card .btn.ghost{background:transparent;color:#4B5563;}
+.mo-card .btn:focus-visible{outline:2px solid #B06E12;outline-offset:2px;}
+.mo-card .emptyrow td,.mo-card .empty,.mo-card .emptystate{color:#6B7280;}
+.mo-card .tag{border:1px solid #D1D5DB;}
+#moReportCard.mo-fs{color:#111827;color-scheme:light;}
 </style>
 </head>
 <body>
@@ -3666,7 +3714,7 @@ function reservoirBalance(res){
 function tankColorVars(pct){
   if(pct < 15) return `--fc1:#7A2A24;--fc2:#E2574C;`;
   if(pct > 90) return `--fc1:#173230;--fc2:#43B3A6;`;
-  return `--fc1:#0A3F7E;--fc2:#1687E8;`; /* Fluxo: me'yoriy to'lish — brend ko'k */
+  return `--fc1:#6B4410;--fc2:#E8A33D;`; /* Fluxo: me'yoriy to'lish — brend sariq (amber) */
 }
 /* Admin/Guest uchun "Rezervuarlar holati" kartasidagi Neftbaza filtri ('' = barchasi) */
 let DASH_FILTER_BASE = '';
