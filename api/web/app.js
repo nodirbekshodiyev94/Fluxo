@@ -134,7 +134,7 @@ async function enterApp() {
 /** Smena yopiq bo'lsa, hujjat kiritishni bloklaymiz va ogohlantiramiz. */
 function setShiftOpen(isOpen) {
   $('noShiftWarn').style.display = isOpen ? 'none' : 'block';
-  $('createDocBtn').disabled = !isOpen;
+  $('docSubmitBtn').disabled = !isOpen;
 }
 
 async function loadShift() {
@@ -307,10 +307,14 @@ function renderDocForm() {
   if (!op) return;
   $('docFormSub').textContent = op.label;
   $('docFormBody').innerHTML = op.groups.map(g => `
-    <div class="formsection">
+    <div class="formsection" data-variant="${g.variant || ''}">
       <div class="fstitle ${g.variant === 'doc' ? 'fstitle-doc' : (g.variant === 'fact' ? 'fstitle-fact' : '')}">${g.title}</div>
       <div class="fieldgrid">${g.fields.map(renderField).join('')}</div>
     </div>`).join('');
+
+  bindQuantityLinks('doc');
+  bindQuantityLinks('fact');
+  bindCargoStatus();
 
   // Nakladnoy va fakt solishtiriladigan turlarda yakuniy hisob ko'rsatiladi
   const comparing = op.compare === 'doc_fact';
@@ -323,6 +327,94 @@ function renderDocForm() {
     });
     recalcPreview();
   }
+}
+
+/* ---------- kg ↔ litr ↔ zichlik bog'lanishi ----------
+   Uchta maydondan ikkitasi to'ldirilsa uchinchisi avtomatik hisoblanadi.
+   Qaysi biri hisoblanishi operator oxirgi qaysi maydonni o'zgartirganiga
+   bog'liq: zichlik odatda barqaror qiymat, shuning uchun kg kiritilsa litr,
+   litr kiritilsa kg qayta hisoblanadi. Hisoblangan maydon "auto" belgisini
+   oladi — operator qaysi son qo'lda, qaysi biri hisoblanganini ko'radi. */
+
+const LINK_ROUND = { mass: 3, volume: 3, density: 4 };
+
+function linkIds(prefix) {
+  return { mass: `f_${prefix}_mass_kg`, volume: `f_${prefix}_volume_l`,
+           density: `f_${prefix}_density` };
+}
+
+function readNum(id) {
+  const el = $(id);
+  if (!el || el.value.trim() === '') return null;
+  const n = Number(el.value);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function writeDerived(id, value, kind) {
+  const el = $(id);
+  if (!el) return;
+  el.value = value === null ? '' : Number(value.toFixed(LINK_ROUND[kind]));
+  el.classList.add('auto');
+  el.title = 'Avtomatik hisoblandi';
+}
+
+/** Bitta to'plam (nakladnoy yoki fakt) ichidagi uch maydonni bog'laydi. */
+function bindQuantityLinks(prefix) {
+  const ids = linkIds(prefix);
+  const present = Object.values(ids).filter(id => $(id));
+  if (present.length < 2) return;
+
+  const recalc = (edited) => {
+    const mass = readNum(ids.mass);
+    const volume = readNum(ids.volume);
+    const density = readNum(ids.density);
+
+    if (edited === 'mass') {
+      if (density) writeDerived(ids.volume, mass === null ? null : mass / density, 'volume');
+      else if (volume && mass) writeDerived(ids.density, mass / volume, 'density');
+    } else if (edited === 'volume') {
+      if (density) writeDerived(ids.mass, volume === null ? null : volume * density, 'mass');
+      else if (mass && volume) writeDerived(ids.density, mass / volume, 'density');
+    } else if (edited === 'density') {
+      if (mass) writeDerived(ids.volume, density === null ? null : mass / density, 'volume');
+      else if (volume) writeDerived(ids.mass, density === null ? null : volume * density, 'mass');
+    }
+    recalcPreview();
+  };
+
+  Object.entries(ids).forEach(([kind, id]) => {
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener('input', () => {
+      // Qo'lda kiritilgan maydon "hisoblangan" belgisini yo'qotadi
+      el.classList.remove('auto');
+      el.title = '';
+      recalc(kind);
+    });
+  });
+}
+
+/** Yuk holati "yo'lda" bo'lsa fakt bo'limi yashiriladi. */
+function bindCargoStatus() {
+  const el = $('f_cargo_status');
+  if (!el) return;
+  const apply = () => {
+    const onRoad = el.value === 'on_road';
+    document.querySelectorAll('#docFormBody .formsection[data-variant="fact"]')
+      .forEach(section => { section.style.display = onRoad ? 'none' : ''; });
+    const hint = $('cargoHint');
+    if (hint) {
+      hint.style.display = onRoad ? 'block' : 'none';
+      hint.textContent = onRoad
+        ? "Yuk yo'lda: hujjat qoralama sifatida saqlanadi. Mahsulot yetib kelgach, "
+          + "hujjatlar ro'yxatidan \"Tahrirlash\" orqali fakt ko'rsatkichlarini kiriting."
+        : '';
+    }
+    if ($('docCalcBox')) $('docCalcBox').style.display =
+      (onRoad || (currentOperation() || {}).compare !== 'doc_fact') ? 'none' : '';
+  };
+  el.addEventListener('change', apply);
+  apply();
 }
 
 /** Serverdagi qoida bilan bir xil hisob — operator natijani saqlashdan oldin ko'radi. */
@@ -356,28 +448,105 @@ function recalcPreview() {
   $('calcExcess').style.color = excess === 0 ? '' : 'var(--danger)';
 }
 
-async function createDocument() {
-  const op = currentOperation();
-  if (!op) { toast('Operatsiyani tanlang', 'danger'); return; }
+/* ---------- hujjat yaratish va tahrirlash ---------- */
 
-  const body = { operation: op.key };
-  const numeric = new Set(['tank_id', 'product_id', 'counterparty_id', 'fill_height_mm']);
+//: Tahrirlanayotgan hujjat (null bo'lsa — yangi hujjat yaratilmoqda)
+let editingDoc = null;
+
+const NUMERIC_KEYS = new Set(['tank_id', 'product_id', 'counterparty_id', 'fill_height_mm']);
+
+/** Formadagi qiymatlarni yig'adi. */
+function collectForm(op) {
+  const body = {};
   op.groups.forEach(g => g.fields.forEach(f => {
     const el = $('f_' + f.key);
     if (!el) return;
     const raw = el.value.trim();
     if (raw === '') return;
-    body[f.key] = (f.type === 'number' || numeric.has(f.key)) ? Number(raw) : raw;
+    body[f.key] = (f.type === 'number' || NUMERIC_KEYS.has(f.key)) ? Number(raw) : raw;
   }));
+  return body;
+}
+
+/** Forma sarlavhasi va tugmasini rejimga moslashtiradi. */
+function setFormMode() {
+  const editing = editingDoc !== null;
+  const btn = $('docSubmitBtn');
+  if (btn) btn.textContent = editing ? "O'zgarishlarni saqlash" : 'Hujjatni saqlash';
+  const cancelBtn = $('docEditCancel');
+  if (cancelBtn) cancelBtn.style.display = editing ? '' : 'none';
+  const banner = $('docEditBanner');
+  if (banner) {
+    // .warnbar uslubida display:none turibdi, shuning uchun aniq qiymat beramiz
+    banner.style.display = editing ? 'block' : 'none';
+    if (editing) banner.textContent = `${editingDoc.number} hujjati tahrirlanmoqda`;
+  }
+  const sel = $('docOperation');
+  if (sel) sel.disabled = editing;      // operatsiya hujjat raqamiga kirgan, o'zgarmaydi
+}
+
+/** Tahrirlashdan chiqib, bo'sh formaga qaytadi. */
+function cancelEdit() {
+  editingDoc = null;
+  renderDocForm();
+  setFormMode();
+}
+
+/** Qoralama hujjatni formaga yuklab, tahrirlash rejimiga o'tadi. */
+async function editDocument(id) {
+  try {
+    const { data } = await api(`/documents/${id}`);
+    if (!data.editable) {
+      toast('Bu hujjat tahrirlanmaydi (provodka qilingan yoki smenasi yopilgan)', 'danger');
+      return;
+    }
+    showPage('hujjat');
+    $('docOperation').value = data.operation_key;
+    editingDoc = data;
+    renderDocForm();
+
+    // Qiymatlarni formaga joylaymiz. Kalitlar form-spec bilan bir xil,
+    // shuning uchun yangi maydon qo'shilganda bu yer o'zgarmaydi.
+    Object.entries(data.fields).forEach(([key, value]) => {
+      const el = $('f_' + key);
+      if (el && value !== null && value !== undefined) el.value = value;
+    });
+    bindCargoStatus();
+    recalcPreview();
+    setFormMode();
+    toast(`${data.number} tahrirlash uchun ochildi`);
+  } catch (error) { toast(error.message, 'danger'); }
+}
+
+async function submitDocument() {
+  const op = currentOperation();
+  if (!op) { toast('Operatsiyani tanlang', 'danger'); return; }
+  const body = collectForm(op);
 
   try {
-    const { data } = await api('/documents', { method: 'POST', body: JSON.stringify(body) });
-    toast(`${data.number} qoralama sifatida saqlandi`, 'success');
-    showLastDocument(data);
-    renderDocForm();                              // formani tozalaymiz
+    if (editingDoc) {
+      const id = editingDoc.document_id;
+      const { data } = await api(`/documents/${id}`, {
+        method: 'PATCH', body: JSON.stringify(body),
+      });
+      toast(`${data.number} yangilandi`, 'success');
+      editingDoc = null;
+      showLastDocument(data);
+      renderDocForm();
+      setFormMode();
+    } else {
+      body.operation = op.key;
+      const { data } = await api('/documents', { method: 'POST', body: JSON.stringify(body) });
+      toast(`${data.number} qoralama sifatida saqlandi`, 'success');
+      showLastDocument(data);
+      renderDocForm();                            // formani tozalaymiz
+    }
     await Promise.all([loadDocuments(), loadShift()]);
   } catch (error) { toast(error.message, 'danger'); }
 }
+
+// Eski nom bilan chaqiriladigan joylar ishlashda davom etsin
+async function createDocument() { return submitDocument(); }
 
 function showLastDocument(doc) {
   const line = doc.lines[0] || {};
@@ -403,11 +572,15 @@ async function postDocument(id) {
   try {
     const { status, data } = await api(`/documents/${id}/post`, { method: 'POST' });
     if (status === 202) {
-      toast(`Tafovut ${data.deviation_pct}% — administrator tasdig'i kerak`, 'danger');
+      // Tizim operatsiyani shubhali deb topdi — sabablarni ko'rsatamiz
+      const reasons = (data.reasons || []).join('; ');
+      toast(`${data.number}: administrator tasdig'i kerak. ${reasons}`, 'danger');
     } else {
       toast(`${data.number} provodka qilindi`, 'success');
       $('lastDocCard').style.display = 'none';
     }
+    // Me'yordan oshgan farq hujjatni to'xtatmaydi, lekin dalolatnoma talab qiladi
+    (data.warnings || []).forEach(text => toast(text, 'warn'));
     await Promise.all([loadDocuments(), loadTanks(), loadShift()]);
   } catch (error) { toast(error.message, 'danger'); }
 }
@@ -430,10 +603,14 @@ async function loadDocuments() {
   try {
     const { data } = await api('/documents' + (params.toString() ? `?${params}` : ''));
     $('docsBody').innerHTML = data.length ? data.map(d => {
-      const actions = d.status === 'draft'
-        ? `<button class="btn sm primary" onclick="postDocument(${d.document_id})">Provodka</button>
-           <button class="btn sm danger" onclick="cancelDocument(${d.document_id}, '${d.number}')">Bekor</button>`
-        : '<span class="muted">—</span>';
+      let actions = '<span class="muted">—</span>';
+      if (d.status === 'draft') {
+        actions = `<button class="btn sm primary" onclick="postDocument(${d.document_id})">Provodka</button>
+           <button class="btn sm" onclick="editDocument(${d.document_id})">Tahrirlash</button>
+           <button class="btn sm danger" onclick="cancelDocument(${d.document_id}, '${d.number}')">Bekor</button>`;
+      } else if (d.status === 'pending_approval') {
+        actions = `<button class="btn sm" onclick="editDocument(${d.document_id})">Tahrirlash</button>`;
+      }
       return `<tr>
         <td class="num">${d.document_id}</td>
         <td>${d.number}</td>
@@ -695,7 +872,8 @@ $('refreshTanks').addEventListener('click', loadTanks);
 $('refreshDocs').addEventListener('click', loadDocuments);
 $('filterStatus').addEventListener('change', loadDocuments);
 $('filterOperation').addEventListener('change', loadDocuments);
-$('createDocBtn').addEventListener('click', createDocument);
+$('docSubmitBtn').addEventListener('click', submitDocument);
+$('docEditCancel').addEventListener('click', cancelEdit);
 $('docOperation').addEventListener('change', renderDocForm);
 $('addProductBtn').addEventListener('click', addProduct);
 $('addTankBtn').addEventListener('click', addTank);

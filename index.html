@@ -835,6 +835,31 @@ nav.navgroup a.navitem.active,
 </div>
 <script>
 window.APP_LANG = 'uz';
+
+/* window.storage zaxirasi.
+   Prototip ma'lumotlarni window.storage orqali saqlaydi. U mavjud bo'lmagan
+   muhitda (oddiy brauzer, server orqali ishlash) quyidagi oddiy qatlam
+   ishlatiladi: localStorage bo'lsa unda, bo'lmasa xotirada. Shu tufayli
+   dastur xatosiz ishga tushadi; serverga ulanish api-adapter.js ishi. */
+if (!window.storage) {
+  const memory = new Map();
+  const ok = (() => {
+    try { localStorage.setItem('__t', '1'); localStorage.removeItem('__t'); return true; }
+    catch (e) { return false; }
+  })();
+  window.storage = {
+    async get(key) {
+      const v = ok ? localStorage.getItem(key) : (memory.has(key) ? memory.get(key) : null);
+      return v === null || v === undefined ? null : { value: v };
+    },
+    async set(key, value) {
+      if (ok) localStorage.setItem(key, value); else memory.set(key, value);
+    },
+    async delete(key) {
+      if (ok) localStorage.removeItem(key); else memory.delete(key);
+    },
+  };
+}
 </script>
 <script id="app-core">
 /* =========================================================
@@ -4312,6 +4337,10 @@ let saved='uz'; try{ saved = localStorage.getItem('nb_lang') || 'uz'; }catch(e){
 setLang(saved);
 })();
 </script>
+
+<!-- API adapteri: ma'lumotlar brauzer o'rniga serverdan o'qiladi/yoziladi.
+     Fayl mavjud bo'lmasa prototip oldingidek mahalliy rejimda ishlaydi. -->
+<script src="assets/js/api-adapter.js"></script>
 
 </body>
 </html>

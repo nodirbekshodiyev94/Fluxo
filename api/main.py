@@ -5,9 +5,10 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, create_model
+from pydantic.fields import FieldInfo
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,6 +18,10 @@ from common import db_error_text
 from doc_spec import (
     OPERATIONS as OP_SPEC, OPERATION_KEYS, VAGON_NORM_PCT, allowed_fields,
     calculate, required_fields,
+)
+from lifecycle import (
+    CANCELLED, DRAFT, EDITABLE_STATUSES, PENDING_APPROVAL, POSTED,
+    over_norm_warning, suspicion_reasons,
 )
 from database import get_session
 from models import (
@@ -42,10 +47,30 @@ app.mount("/app", StaticFiles(directory=API_DIR / "web", html=True), name="app")
 app.mount("/assets", StaticFiles(directory=REPO_DIR / "assets"), name="assets")
 
 
+@app.get("/proto", include_in_schema=False)
+async def prototype():
+    """Fluxo prototipi — API bilan bir manzildan beriladi.
+
+    Shu tufayli assets/js/api-adapter.js so'rovlari o'sha domenga tushadi
+    va CORS sozlash shart emas.
+
+    Manzil ataylab yakuniy chiziqsiz: index.html dagi yo'llar nisbiy
+    ("assets/js/..."), shuning uchun /proto dan ular /assets/... ga
+    hal bo'ladi. /proto/ bo'lsa /proto/assets/... bo'lib ketardi.
+    """
+    return FileResponse(REPO_DIR / "index.html")
+
+
+@app.get("/proto/", include_in_schema=False)
+async def prototype_slash():
+    """Yakuniy chiziqli manzilni chiziqsiziga yo'naltiradi (yuqoriga qarang)."""
+    return RedirectResponse("/proto")
+
+
 @app.get("/", include_in_schema=False)
 async def root():
-    """Bosh sahifa operator oynasiga yo'naltiradi."""
-    return RedirectResponse("/app/")
+    """Bosh sahifa Fluxo prototipiga yo'naltiradi."""
+    return RedirectResponse("/proto")
 
 # TTN massasi va hisoblangan massa orasidagi ruxsat etilgan farq, %.
 # Bundan katta farqli hujjat administrator tasdig'isiz provodka qilinmaydi.
@@ -80,6 +105,7 @@ class PostingOut(BaseModel):
     number: str
     status: str
     lines: list[PostedLineOut]
+    warnings: list[str] = []
 
 
 async def current_balance(session: AsyncSession, tank_id: int) -> Decimal:
@@ -234,6 +260,8 @@ async def post_document(document_id: int, session: AsyncSession = Depends(get_se
     hujjat 'pending_approval' holatiga o'tadi va 202 javobi qaytadi.
     """
     needs_approval = False
+    reasons: list[str] = []
+    warnings: list[str] = []
     try:
         async with session.begin():
             # Hujjatni bloklaymiz: ikki kishi bir vaqtda provodka qila olmasin
@@ -242,25 +270,38 @@ async def post_document(document_id: int, session: AsyncSession = Depends(get_se
             )
             if doc is None:
                 raise HTTPException(404, f"{document_id} raqamli hujjat topilmadi")
-            if doc.status == "pending_approval":
+            if doc.status == PENDING_APPROVAL:
                 raise HTTPException(
                     409, f"{doc.number} hujjati administrator tasdig'ini kutmoqda. "
                          f"Qaror POST /documents/{doc.id}/approval orqali qabul qilinadi"
                 )
-            if doc.status != "draft":
+            if doc.status != DRAFT:
                 raise HTTPException(
                     409, f"{doc.number} hujjati '{doc.status}' holatida. "
-                         f"Faqat 'draft' holatidagi hujjatni provodka qilish mumkin"
+                         f"Faqat '{DRAFT}' holatidagi hujjatni provodka qilish mumkin"
+                )
+            # Yuk hali yo'lda — fakt o'lchovlari yo'q, hujjat qoralama bo'lib qoladi
+            if doc.cargo_status == "on_road":
+                raise HTTPException(
+                    409, f"{doc.number} hujjatida yuk holati \"yo'lda\". "
+                         f"Mahsulot yetib kelgach, fakt ko'rsatkichlarini kiritib "
+                         f"(PATCH /documents/{doc.id}) keyin provodka qiling"
                 )
 
             lines = await load_lines(session, doc)
-            deviation = max_deviation(lines)
-            # Me'yordan oshgan kamomad yoki ortiqcha bo'lsa — administrator qarori kerak
-            exceeds_norm = any(l.shortage_surplus_kg for l in lines)
 
-            if exceeds_norm:
-                # Provodka qilmaymiz, faqat holatni o'zgartiramiz (bu o'zgarish saqlanadi)
-                doc.status = "pending_approval"
+            for line in lines:
+                tank = await session.scalar(select(Tank).where(Tank.id == line.tank_id))
+                balance = await current_balance(session, line.tank_id)
+                reasons.extend(suspicion_reasons(doc, line, tank, balance))
+                note = over_norm_warning(line)
+                if note:
+                    warnings.append(note)
+
+            if reasons:
+                # Shubhali operatsiya: provodka qilmaymiz, administrator qaror qiladi.
+                # Holat o'zgarishi saqlanadi.
+                doc.status = PENDING_APPROVAL
                 needs_approval = True
             else:
                 posted = await write_ledger(session, doc, lines)
@@ -273,14 +314,15 @@ async def post_document(document_id: int, session: AsyncSession = Depends(get_se
         return JSONResponse(status_code=202, content={
             "document_id": doc.id,
             "number": doc.number,
-            "status": "pending_approval",
-            "deviation_pct": str(deviation),
-            "limit_pct": str(DISCREPANCY_LIMIT_PCT),
-            "message": f"Tafovut {deviation}% ruxsat etilgan ±{DISCREPANCY_LIMIT_PCT}% chegaradan oshdi. "
-                       f"Provodka uchun administrator tasdig'i kerak",
+            "status": PENDING_APPROVAL,
+            "reasons": reasons,
+            "warnings": warnings,
+            "message": "Tizim operatsiyani shubhali deb topdi. "
+                       "Provodka uchun administrator tasdig'i kerak",
         })
 
-    return PostingOut(document_id=doc.id, number=doc.number, status=doc.status, lines=posted)
+    return PostingOut(document_id=doc.id, number=doc.number, status=doc.status,
+                      lines=posted, warnings=warnings)
 
 
 # ---------------------------------------------------------------------------
@@ -567,6 +609,186 @@ async def create_document(data: DocumentIn, session: AsyncSession = Depends(get_
 
 
 # ---------------------------------------------------------------------------
+# Qoralama hujjatni tahrirlash
+# ---------------------------------------------------------------------------
+# Tahrirlash formasi hujjat yaratish formasi bilan bir xil maydonlardan iborat,
+# shuning uchun model DocumentIn dan hosil qilinadi: yangi maydon qo'shilganda
+# faqat DocumentIn o'zgaradi, bu yer o'z-o'zidan yangilanadi.
+# Operatsiya va raqam o'zgarmaydi — ular hujjat raqamiga kirgan.
+_PATCH_SKIP = {"operation", "number"}
+DocumentPatchIn = create_model(                          # type: ignore[call-overload]
+    "DocumentPatchIn",
+    __config__=ConfigDict(extra="forbid"),
+    **{
+        name: (field.annotation | None, FieldInfo.merge_field_infos(field, default=None))
+        for name, field in DocumentIn.model_fields.items()
+        if name not in _PATCH_SKIP
+    },
+)
+
+#: Hujjat sarlavhasida tahrirlanadigan maydonlar
+HEADER_FIELDS = (
+    "doc_date", "ref_number", "ref_date", "cargo_status", "counterparty_id",
+    "from_place", "destination", "region", "auto_number", "trailer_number",
+    "driver", "wagon_number", "wagon_type", "tare_kg", "tonnage",
+    "date_departed", "date_arrived", "installation_name", "cause_type", "note",
+)
+#: Qatorda tahrirlanadigan miqdor maydonlari
+QUANTITY_FIELDS = (
+    "doc_mass_kg", "doc_density", "doc_volume_l",
+    "fact_mass_kg", "fact_density", "fact_volume_l",
+    "fill_height_mm", "temperature_c",
+)
+
+
+@app.patch("/documents/{document_id}", response_model=DocumentOut)
+async def update_document(document_id: int, data: DocumentPatchIn,   # type: ignore[valid-type]
+                          session: AsyncSession = Depends(get_session),
+                          user: CurrentUser = Depends(get_current_user)):
+    """Qoralama hujjatni tahrirlash.
+
+    Yuborilgan maydonlar saqlangan qiymatlar ustiga qo'yiladi, qolganlari
+    o'zgarmaydi. Hisob-kitob (farq, me'yor, qabul qilinadigan miqdor) qaytadan
+    bajariladi.
+
+    Tipik qo'llanishi: yuk "yo'lda" holatida yaratilgan hujjatga mahsulot
+    yetib kelgach fakt ko'rsatkichlarini kiritish — `cargo_status` ni
+    "arrived" ga o'zgartirib, fakt kg/litr/zichlikni yuborish yetarli.
+
+    Shartlar: hujjat qoralama (yoki tasdiq kutayotgan) bo'lishi, smenasi
+    ochiq bo'lishi va tahrirlovchi muallif yoki administrator bo'lishi kerak.
+    Tasdiq kutayotgan hujjat tahrirlangach qoralamaga qaytadi — o'zgargan
+    ma'lumot qayta tekshirilishi uchun.
+    """
+    incoming = data.model_dump(exclude_unset=True)
+
+    try:
+        async with session.begin():
+            doc = await session.scalar(
+                select(Document).where(Document.id == document_id).with_for_update())
+            if doc is None:
+                raise HTTPException(404, f"{document_id} raqamli hujjat topilmadi")
+            if doc.status not in EDITABLE_STATUSES:
+                raise HTTPException(
+                    409, f"{doc.number} hujjati '{doc.status}' holatida va tahrirlanmaydi. "
+                         f"Faqat {' yoki '.join(EDITABLE_STATUSES)} holatidagi hujjat tahrirlanadi")
+            if user.role != "admin" and doc.created_by != user.id:
+                raise HTTPException(403, "Hujjatni faqat muallifi yoki administrator tahrirlaydi")
+
+            shift = await session.scalar(select(Shift).where(Shift.id == doc.shift_id))
+            if shift is not None and shift.status != "open":
+                raise HTTPException(
+                    409, f"{doc.number} hujjatining smenasi yopilgan — hujjat qulflangan. "
+                         f"O'zgartirish uchun administratorga murojaat qiling")
+
+            line = await session.scalar(
+                select(DocumentLine).where(DocumentLine.document_id == doc.id))
+            if line is None:
+                raise HTTPException(409, f"{doc.number} hujjatida qator yo'q")
+
+            operation = next(k for k, s in OP_SPEC.items()
+                             if s["doc_type"] == doc.doc_type and s["operation"] == doc.operation)
+            spec = OP_SPEC[operation]
+
+            # Operatsiyaga tegishli bo'lmagan maydon yuborilmasin
+            permitted = allowed_fields(operation) | {"tank_id", "product_id"}
+            extra = set(incoming) - permitted
+            if extra:
+                raise HTTPException(
+                    422, f"{spec['label']} uchun mos kelmaydigan maydonlar: {', '.join(sorted(extra))}")
+
+            # Saqlangan qiymatlar ustiga yangilarini qo'yamiz
+            stored = {name: getattr(doc, name) for name in HEADER_FIELDS}
+            stored.update({name: getattr(line, name) for name in QUANTITY_FIELDS})
+            stored["tank_id"] = line.tank_id
+            stored["product_id"] = line.product_id
+            merged = {**stored, **incoming}
+
+            missing = [f for f in required_fields(operation) if merged.get(f) is None]
+            if missing:
+                raise HTTPException(422, f"Majburiy maydonlar to'ldirilmagan: {', '.join(missing)}")
+
+            tank = await session.scalar(select(Tank).where(Tank.id == merged["tank_id"]))
+            if tank is None:
+                raise HTTPException(404, f"{merged['tank_id']} raqamli rezervuar topilmadi")
+            if user.depot_id is not None and tank.depot_id != user.depot_id:
+                raise HTTPException(403, "Bu rezervuar boshqa neftbazaga tegishli")
+            if tank.status != "active":
+                raise HTTPException(422, f"{tank.code} rezervuari '{tank.status}' holatida")
+
+            product_id = merged.get("product_id") or tank.product_id
+            if product_id is None:
+                raise HTTPException(422, f"{tank.code} rezervuariga mahsulot biriktirilmagan")
+
+            if merged.get("counterparty_id") is not None:
+                exists = await session.scalar(
+                    select(Counterparty.id).where(Counterparty.id == merged["counterparty_id"]))
+                if exists is None:
+                    raise HTTPException(
+                        404, f"{merged['counterparty_id']} raqamli kontragent topilmadi")
+
+            norm = await norm_percent(session, operation, tank.depot_id, product_id)
+            payload = {k: v for k, v in merged.items() if v is not None}
+            try:
+                calc = calculate(operation, payload, norm)
+            except ValueError as error:
+                raise HTTPException(422, str(error))
+            if calc["accepted_kg"] is None or calc["accepted_kg"] <= 0:
+                raise HTTPException(422, "Qoldiqqa yoziladigan miqdor aniqlanmadi: "
+                                         "kg yoki litr va zichlikni kiriting")
+
+            # Sarlavha
+            for name in HEADER_FIELDS:
+                setattr(doc, name, merged[name])
+            doc.counterparty_id = merged.get("counterparty_id")
+            doc.ttn_number = merged.get("ref_number")        # orqaga moslik uchun
+
+            # Qator
+            line.tank_id = tank.id
+            line.product_id = product_id
+            for name in QUANTITY_FIELDS:
+                setattr(line, name, calc[name])
+            line.diff_kg = calc["diff_kg"]
+            line.norm_pct = calc["norm_pct"]
+            line.tolerance_kg = calc["tolerance_kg"]
+            line.shortage_surplus_kg = calc["shortage_surplus_kg"]
+            line.accepted_kg = calc["accepted_kg"]
+            line.calc_mass_kg = calc["accepted_kg"]
+            line.calc_volume_l = calc["accepted_volume_l"] or Decimal("0")
+
+            old_status = doc.status
+            if doc.status == PENDING_APPROVAL:
+                doc.status = DRAFT       # o'zgargan hujjat qayta tekshiriladi
+
+            session.add(AuditLog(
+                user_id=user.id, entity="documents", entity_id=doc.id,
+                action="document_updated",
+                reason=f"Tahrirlangan maydonlar: {', '.join(sorted(incoming)) or '—'}",
+                changes={"old_status": old_status, "new_status": doc.status,
+                         "fields": sorted(incoming)},
+            ))
+
+            result_lines = [LineOut(
+                line_id=line.id, tank=tank.code,
+                volume_l=line.calc_volume_l, mass_kg=line.calc_mass_kg,
+                doc_mass_kg=calc["doc_mass_kg"] or Decimal("0"),
+                fact_mass_kg=calc["fact_mass_kg"], diff_kg=calc["diff_kg"],
+                norm_pct=calc["norm_pct"], tolerance_kg=calc["tolerance_kg"],
+                shortage_surplus_kg=calc["shortage_surplus_kg"],
+                accepted_kg=calc["accepted_kg"], deviation_pct=Decimal("0"),
+            )]
+            status_now, type_now, op_now = doc.status, doc.doc_type, doc.operation
+            number_now, shift_now = doc.number, doc.shift_id
+    except DBAPIError as error:
+        raise HTTPException(409, db_error_text(error))
+
+    return DocumentOut(
+        document_id=document_id, number=number_now, doc_type=type_now,
+        operation=op_now, status=status_now, shift_id=shift_now, lines=result_lines,
+    )
+
+
+# ---------------------------------------------------------------------------
 # Tafovutni tasdiqlash (administrator qarori)
 # ---------------------------------------------------------------------------
 class ApprovalIn(BaseModel):
@@ -684,6 +906,8 @@ class DocumentDetailOut(BaseModel):
     number: str
     doc_type: str
     operation: str
+    #: form-spec dagi operatsiya kaliti (receipt_auto, shipment_wagon, ...)
+    operation_key: str
     doc_date: date
     status: str
     depot_id: int
@@ -691,6 +915,12 @@ class DocumentDetailOut(BaseModel):
     shift_status: str
     ttn_number: str | None
     created_by: str
+    #: Hujjat tahrirlanadimi — interfeys tugmani shunga qarab ko'rsatadi
+    editable: bool
+    #: Forma maydonlarining joriy qiymatlari (kalitlar form-spec bilan bir xil).
+    #: Interfeys tahrirlash formasini shu ma'lumotdan to'ldiradi, shuning uchun
+    #: yangi maydon qo'shilganda bu yer o'z-o'zidan ishlaydi.
+    fields: dict[str, object]
     lines: list[LineOut]
 
 
@@ -803,11 +1033,25 @@ async def get_document(document_id: int,
             deviation_pct=deviation,
         ))
 
+    operation_key = next(k for k, s in OP_SPEC.items()
+                         if s["doc_type"] == doc.doc_type and s["operation"] == doc.operation)
+
+    # Forma maydonlarini bitta lug'atga yig'amiz: sarlavha hujjatdan,
+    # miqdorlar birinchi qatordan.
+    values: dict[str, object] = {name: getattr(doc, name) for name in HEADER_FIELDS}
+    values["counterparty_id"] = doc.counterparty_id
+    first = line_rows[0].DocumentLine if line_rows else None
+    if first is not None:
+        values.update({name: getattr(first, name) for name in QUANTITY_FIELDS})
+        values["tank_id"] = first.tank_id
+        values["product_id"] = first.product_id
+
     return DocumentDetailOut(
         document_id=doc.id,
         number=doc.number,
         doc_type=doc.doc_type,
         operation=doc.operation,
+        operation_key=operation_key,
         doc_date=doc.doc_date,
         status=doc.status,
         depot_id=doc.depot_id,
@@ -815,6 +1059,8 @@ async def get_document(document_id: int,
         shift_status=row.shift_status,
         ttn_number=doc.ttn_number,
         created_by=row.author,
+        editable=(doc.status in EDITABLE_STATUSES and row.shift_status == "open"),
+        fields={k: v for k, v in values.items() if v is not None},
         lines=lines,
     )
 
