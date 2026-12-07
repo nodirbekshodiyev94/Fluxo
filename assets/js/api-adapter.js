@@ -28,27 +28,52 @@
   const IDLE_MINUTES = 30;
   const SEEN_KEY = 'fluxo_api_seen';
 
-  function token() { return localStorage.getItem(TOKEN_KEY) || ''; }
+  /* Kirish kaliti (token) har bir brauzer oynasining O'ZIDA saqlanadi
+     (sessionStorage). Avval u barcha oynalar uchun umumiy (localStorage)
+     edi: bir oynada operator bo'lib kirilsa, admin oynasi interfeysda
+     "Administrator" bo'lib qolgani holda serverga operator nomidan so'rov
+     yuborardi va "faqat muallif yoki administrator" xatosi chiqardi.
+     Endi har bir oyna o'z foydalanuvchisi bilan ishlaydi; sahifani yangilash
+     sessiyani saqlaydi, yangi oyna esa alohida kirishni so'raydi. */
+  const tabStore = (() => {
+    try {
+      sessionStorage.setItem('__t', '1'); sessionStorage.removeItem('__t');
+      return sessionStorage;
+    } catch (e) {                       // juda eski yoki cheklangan brauzer
+      const memory = new Map();
+      return {
+        getItem: k => (memory.has(k) ? memory.get(k) : null),
+        setItem: (k, v) => memory.set(k, String(v)),
+        removeItem: k => memory.delete(k),
+      };
+    }
+  })();
+
+  // Eski versiyadan qolgan umumiy kalitni o'chiramiz — u boshqa oynalarga
+  // "yopishib" qolmasin
+  try { localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(SEEN_KEY); } catch (e) {}
+
+  function token() { return tabStore.getItem(TOKEN_KEY) || ''; }
 
   function setToken(v) {
     if (v) {
-      localStorage.setItem(TOKEN_KEY, v);
-      localStorage.setItem(SEEN_KEY, String(Date.now()));
+      tabStore.setItem(TOKEN_KEY, v);
+      tabStore.setItem(SEEN_KEY, String(Date.now()));
     } else {
-      localStorage.removeItem(TOKEN_KEY);
-      localStorage.removeItem(SEEN_KEY);
+      tabStore.removeItem(TOKEN_KEY);
+      tabStore.removeItem(SEEN_KEY);
     }
   }
 
   /** Sessiya hali amal qiladimi (oxirgi faollikdan IDLE_MINUTES o'tmaganmi). */
   function sessionAlive() {
-    const seen = Number(localStorage.getItem(SEEN_KEY) || 0);
+    const seen = Number(tabStore.getItem(SEEN_KEY) || 0);
     return seen > 0 && (Date.now() - seen) < IDLE_MINUTES * 60 * 1000;
   }
 
   function touchSession() {
-    if (localStorage.getItem(TOKEN_KEY)) {
-      localStorage.setItem(SEEN_KEY, String(Date.now()));
+    if (tabStore.getItem(TOKEN_KEY)) {
+      tabStore.setItem(SEEN_KEY, String(Date.now()));
     }
   }
 
@@ -857,6 +882,13 @@
       if (!product) { notes.push(`Me'yor uchun "${item.nomenclature}" topilmadi`); continue; }
       const percent = Number(item.percent);
       if (!Number.isFinite(percent)) continue;
+      // O'zgarmagan me'yor qayta yuborilmaydi. Avval har saqlashda (masalan,
+      // rezervuar arxivlanganda ham) barcha me'yorlar qayta yozilardi va
+      // audit jurnalida keraksiz "o'zgardi" yozuvlari to'planardi.
+      const depotId = depotIdByName(item.base);
+      const same = depotId != null && (REF.norms || []).some(n =>
+        n.product_id === product.id && n.depot_id === depotId && Number(n.percent) === percent);
+      if (same) continue;
       await request('/refs/loss-norms', {
         method: 'PUT',
         body: JSON.stringify({

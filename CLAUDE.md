@@ -237,3 +237,6 @@ Qolgan ishlar (taxminiy tartibda):
   sinab ko'rilsin.
 - Kod izohlari o'zbek tilida, "nima uchun" degan savolga javob bersin.
 - Audit jurnali (`audit_log`) faqat qo'shish uchun: undan o'chirib bo'lmaydi.
+- Kirish kaliti (token) `sessionStorage` da — har bir brauzer oynasining
+  o'zida. `localStorage` ga qaytarilmasin: oynalar bitta kalitni bo'lishib,
+  admin oynasi operator nomidan so'rov yuborib qo'yadi.

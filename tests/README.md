@@ -39,13 +39,13 @@ Natija shunday ko'rinadi:
 
 ```
 Server: http://127.0.0.1:8000
-Testlar: 14 ta
+Testlar: 16 ta
 
 test_proto.py           o'tdi
 test_refs.py            o'tdi
 ...
 ----------------------------------------------------
-O'tdi: 14 ta, xato: 0 ta (94 soniya)
+O'tdi: 16 ta, xato: 0 ta (94 soniya)
 ```
 
 Bitta testni yuritish:
@@ -85,6 +85,8 @@ oladi, lekin buzilgan narsani darhol ko'rsatadi.
 | `test_shifts.py` | Smena: bazaga bog'lanish, shaxsiy parol, bitta operator — bitta smena, vaqtincha ochish |
 | `test_shifts_ui.py` | Smena interfeysda: baza tanlash, ochish/yopish, admin ruxsati |
 | `test_unfinished_ui.py` | Tugallanmagan hujjatlar kartochkasi, provodka, admin qarori, jurnaldan o'chirish |
+| `test_two_tabs_ui.py` | Bitta brauzerda admin va operator oynalari bir-biriga xalaqit bermaydi |
+| `test_refs_save_ui.py` | Spravochnikni saqlash o'zgarmagan me'yorlarni qayta yubormaydi |
 
 ## Eslatma
 

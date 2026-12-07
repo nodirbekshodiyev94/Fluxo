@@ -43,7 +43,7 @@ async def main():
         await pg.wait_for_timeout(2500)
         shell = await pg.is_visible("#shell")
         check("tizimga kirildi", shell, await pg.inner_text("#auth_error") if not shell else "")
-        tok = await pg.evaluate("localStorage.getItem('fluxo_api_token')")
+        tok = await pg.evaluate("sessionStorage.getItem('fluxo_api_token')")
         check("token saqlandi", bool(tok))
 
         print("\n3. Spravochniklar serverdan keldi")

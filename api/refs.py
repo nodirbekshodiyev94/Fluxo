@@ -793,13 +793,19 @@ async def set_loss_norm(data: LossNormIn,
                                 percent=data.percent)
                 session.add(norm)
                 action, changes = "loss_norm_created", {"percent": str(data.percent)}
+            elif Decimal(str(norm.percent)) == Decimal(str(data.percent)):
+                # Qiymat o'zgarmagan — yozish ham, audit yozuvi ham kerak emas.
+                # Audit jurnalidan o'chirib bo'lmaydi, shuning uchun unga
+                # "o'zgardi: 0.65 → 0.65" kabi bo'sh yozuvlar tushmasligi kerak.
+                action = None
             else:
                 action = "loss_norm_updated"
                 changes = {"percent": {"old": str(norm.percent), "new": str(data.percent)}}
                 norm.percent = data.percent
             await session.flush()
-            session.add(audit(admin, "loss_norms", norm.id, action,
-                              {"product": product.name, **changes}))
+            if action is not None:
+                session.add(audit(admin, "loss_norms", norm.id, action,
+                                  {"product": product.name, **changes}))
             await session.refresh(norm)
             result = LossNormOut(id=norm.id, depot_id=norm.depot_id,
                                  product_id=norm.product_id, product=product.name,
