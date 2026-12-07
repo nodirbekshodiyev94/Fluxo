@@ -5,3 +5,7 @@
 
 # Maxfiy sozlamalar (JWT kaliti, baza paroli)
 api/.env
+
+# Arxivlar va testlar keshi
+*.zip
+tests/__pycache__/

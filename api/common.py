@@ -1,6 +1,6 @@
 """Bir nechta modulda ishlatiladigan yordamchi funksiyalar."""
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import false as sa_false, select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -32,17 +32,64 @@ def db_error_text(error: DBAPIError) -> str:
     return getattr(original, "message", None) or str(error.orig)
 
 
+def depot_scope(user) -> tuple[int, ...] | None:
+    """Foydalanuvchi qaysi neftbazalarni ko'radi.
+
+    Administrator barcha bazalar bilan ishlaydi — bu rolning vazifasi:
+    u spravochniklarni yuritadi va bir nechta bazani nazorat qiladi.
+    Operator va mehmon esa faqat o'ziga biriktirilgan bazalarda; bitta
+    foydalanuvchi bir nechta bazaga biriktirilgan bo'lishi mumkin.
+
+    None qaytsa — cheklov yo'q (barcha bazalar).
+    """
+    if getattr(user, "role", None) == "admin":
+        return None
+    ids = tuple(getattr(user, "depot_ids", ()) or ())
+    if ids:
+        return ids
+    return (user.depot_id,) if user.depot_id is not None else ()
+
+
+def apply_depot_filter(stmt, column, user, depot_id: int | None):
+    """Ro'yxat so'roviga neftbaza cheklovini qo'yadi.
+
+    Administrator uchun cheklov yo'q — u barcha bazalarni ko'radi.
+    Operator uchun faqat o'z bazasi. depot_id berilsa — o'sha baza,
+    lekin u foydalanuvchiga ruxsat etilgan doirada bo'lishi kerak.
+    """
+    scope = depot_scope(user)
+    if depot_id is not None:
+        if scope is not None and depot_id not in scope:
+            raise HTTPException(403, "Siz boshqa neftbaza bilan ishlay olmaysiz")
+        return stmt.where(column == depot_id)
+    if scope is not None:
+        return stmt.where(column.in_(scope)) if scope else stmt.where(sa_false())
+    return stmt
+
+
 async def resolve_depot(session: AsyncSession, user: CurrentUser,
                         depot_id: int | None) -> int:
     """Amal qaysi neftbazada bajarilishini aniqlaydi.
 
-    Foydalanuvchiga neftbaza biriktirilgan bo'lsa — faqat o'sha neftbaza.
-    Biriktirilmagan bo'lsa (masalan, administrator) — so'rovdagi depot_id,
-    yoki bazada bitta faol neftbaza bo'lsa, o'sha.
+    Administrator har qanday neftbazada ishlay oladi. Operator esa faqat
+    o'ziga biriktirilgan bazada; boshqasini so'rasa — rad etiladi.
+    Neftbaza ko'rsatilmasa va bazada bittasi bo'lsa, o'sha olinadi.
     """
-    if user.depot_id is not None:
-        if depot_id is not None and depot_id != user.depot_id:
-            raise HTTPException(403, "Siz boshqa neftbaza bilan ishlay olmaysiz")
+    scope = depot_scope(user)
+    if scope is not None:
+        if depot_id is not None:
+            if depot_id not in scope:
+                raise HTTPException(403, "Siz boshqa neftbaza bilan ishlay olmaysiz")
+            return depot_id
+        # Baza ko'rsatilmagan: asosiy bazani olamiz, bo'lmasa yagona bazasini
+        if user.depot_id is not None and user.depot_id in scope:
+            return user.depot_id
+        if len(scope) == 1:
+            return scope[0]
+        raise HTTPException(
+            422, "Siz bir nechta neftbazada ishlaysiz — qaysi biri ekanini ko'rsating")
+
+    if depot_id is None and user.depot_id is not None:
         return user.depot_id
 
     if depot_id is not None:

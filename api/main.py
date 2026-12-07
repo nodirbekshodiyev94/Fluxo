@@ -14,7 +14,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth import CurrentUser, get_current_user, require_admin, router as auth_router
-from common import db_error_text
+from common import db_error_text, depot_scope
 from doc_spec import (
     OPERATIONS as OP_SPEC, OPERATION_KEYS, VAGON_NORM_PCT, allowed_fields,
     calculate, required_fields,
@@ -25,16 +25,18 @@ from lifecycle import (
 )
 from database import get_session
 from models import (
-    AuditLog, Counterparty, DiscrepancyApproval, Document, DocumentLine, LossNorm,
+    AuditLog, Counterparty, Depot, DiscrepancyApproval, Document, DocumentLine, LossNorm,
     Measurement, MovementLedger, Product, Role, Shift, Tank, User,
 )
 from refs import router as refs_router
 from shifts import router as shifts_router
+from users import router as users_router
 
 app = FastAPI(title="NeftBaza Pro API")
 app.include_router(auth_router)
 app.include_router(shifts_router)
 app.include_router(refs_router)
+app.include_router(users_router)
 
 # ---------------------------------------------------------------------------
 # Operator oynasi (statik fayllar)
@@ -109,7 +111,30 @@ class PostingOut(BaseModel):
 
 
 async def current_balance(session: AsyncSession, tank_id: int) -> Decimal:
-    """Rezervuarning joriy qoldig'i: ledger'dagi oxirgi yozuv (yozuv bo'lmasa 0)."""
+    """Rezervuarning joriy qoldig'i, kg.
+
+    Hisob ikki manbadan yig'iladi:
+
+        qoldiq = oxirgi qo'lda o'lchov (sof og'irlik)
+                 + o'lchovdan keyingi kirimlar
+                 - o'lchovdan keyingi chiqimlar
+
+    Operator smena oxirida rezervuarni o'lchab, natijani Ma'lumotnomalarga
+    kiritadi — shundan keyin hisob yangi o'lchovdan boshlanadi. Shu sababli
+    Ma'lumotnomalardagi va Boshqaruv panelidagi son doim bir xil bo'ladi.
+
+    O'lchov kiritilmagan bo'lsa, eski tartib ishlaydi: ledger'dagi oxirgi
+    yozuvning qoldig'i olinadi.
+    """
+    tank = await session.scalar(select(Tank).where(Tank.id == tank_id))
+    if tank is not None and tank.measured_at is not None and tank.measured_net_kg is not None:
+        delta = await session.scalar(
+            select(func.coalesce(func.sum(MovementLedger.mass_kg), 0))
+            .where(MovementLedger.tank_id == tank_id,
+                   MovementLedger.posted_at > tank.measured_at)
+        )
+        return tank.measured_net_kg + (delta or Decimal("0"))
+
     value = await session.scalar(
         select(MovementLedger.balance_after_kg)
         .where(MovementLedger.tank_id == tank_id)
@@ -512,11 +537,23 @@ async def create_document(data: DocumentIn, session: AsyncSession = Depends(get_
             tank = await session.scalar(select(Tank).where(Tank.id == data.tank_id))
             if tank is None:
                 raise HTTPException(404, f"{data.tank_id} raqamli rezervuar topilmadi")
-            if user.depot_id is not None and tank.depot_id != user.depot_id:
+            scope = depot_scope(user)
+            if scope is not None and tank.depot_id not in scope:
                 raise HTTPException(403, "Bu rezervuar boshqa neftbazaga tegishli")
             if tank.status != "active":
                 raise HTTPException(422, f"{tank.code} rezervuari '{tank.status}' holatida")
 
+
+            # Rezervuarga mahsulot biriktirilgan bo'lsa, hujjatda boshqa
+            # mahsulot ko'rsatilishi mumkin emas: bir rezervuarda bir vaqtda
+            # bitta mahsulot turadi, aralashtirish qoldiqni buzadi.
+            if (tank.product_id is not None and data.product_id is not None
+                    and data.product_id != tank.product_id):
+                tank_product = await session.scalar(
+                    select(Product.name).where(Product.id == tank.product_id))
+                raise HTTPException(
+                    422, f"{tank.code} rezervuarida \"{tank_product}\" bor. "
+                         f"Bu rezervuarga boshqa mahsulot kiritib bo'lmaydi")
             product_id = data.product_id or tank.product_id
             if product_id is None:
                 raise HTTPException(
@@ -532,7 +569,13 @@ async def create_document(data: DocumentIn, session: AsyncSession = Depends(get_
             shift = await session.scalar(
                 select(Shift).where(Shift.depot_id == tank.depot_id, Shift.status == "open"))
             if shift is None:
-                raise HTTPException(409, "Neftbazada ochiq smena yo'q. Avval smenani oching")
+                # Qaysi baza ekanini aytamiz: foydalanuvchi bir nechta baza bilan
+                # ishlayotgan bo'lsa, boshqa bazada smena ochiq bo'lishi mumkin.
+                depot_name = await session.scalar(
+                    select(Depot.name).where(Depot.id == tank.depot_id)) or tank.depot_id
+                raise HTTPException(
+                    409, f"\"{depot_name}\" bazasida ochiq smena yo'q "
+                         f"({tank.code} rezervuari shu bazada). Avval o'sha bazada smenani oching")
 
             # Hisob-kitob: nakladnoy va fakt, me'yor, qabul qilinadigan miqdor
             norm = await norm_percent(session, data.operation, tank.depot_id, product_id)
@@ -675,8 +718,11 @@ async def update_document(document_id: int, data: DocumentPatchIn,   # type: ign
             if user.role != "admin" and doc.created_by != user.id:
                 raise HTTPException(403, "Hujjatni faqat muallifi yoki administrator tahrirlaydi")
 
+            # Smena yopilgach hujjat qulflanadi. Administrator bu qulfni ocha oladi:
+            # ma'lumotda kamchilik topilsa tuzatish kerak bo'ladi va bu amal
+            # audit jurnaliga yoziladi.
             shift = await session.scalar(select(Shift).where(Shift.id == doc.shift_id))
-            if shift is not None and shift.status != "open":
+            if shift is not None and shift.status != "open" and user.role != "admin":
                 raise HTTPException(
                     409, f"{doc.number} hujjatining smenasi yopilgan — hujjat qulflangan. "
                          f"O'zgartirish uchun administratorga murojaat qiling")
@@ -711,11 +757,23 @@ async def update_document(document_id: int, data: DocumentPatchIn,   # type: ign
             tank = await session.scalar(select(Tank).where(Tank.id == merged["tank_id"]))
             if tank is None:
                 raise HTTPException(404, f"{merged['tank_id']} raqamli rezervuar topilmadi")
-            if user.depot_id is not None and tank.depot_id != user.depot_id:
+            scope = depot_scope(user)
+            if scope is not None and tank.depot_id not in scope:
                 raise HTTPException(403, "Bu rezervuar boshqa neftbazaga tegishli")
             if tank.status != "active":
                 raise HTTPException(422, f"{tank.code} rezervuari '{tank.status}' holatida")
 
+
+            # Rezervuarga mahsulot biriktirilgan bo'lsa, hujjatda boshqa
+            # mahsulot ko'rsatilishi mumkin emas: bir rezervuarda bir vaqtda
+            # bitta mahsulot turadi, aralashtirish qoldiqni buzadi.
+            if (tank.product_id is not None and merged.get("product_id") is not None
+                    and merged.get("product_id") != tank.product_id):
+                tank_product = await session.scalar(
+                    select(Product.name).where(Product.id == tank.product_id))
+                raise HTTPException(
+                    422, f"{tank.code} rezervuarida \"{tank_product}\" bor. "
+                         f"Bu rezervuarga boshqa mahsulot kiritib bo'lmaydi")
             product_id = merged.get("product_id") or tank.product_id
             if product_id is None:
                 raise HTTPException(422, f"{tank.code} rezervuariga mahsulot biriktirilmagan")
@@ -968,9 +1026,10 @@ async def list_documents(
         .offset(offset)
     )
 
-    # Foydalanuvchiga neftbaza biriktirilgan bo'lsa, faqat o'sha neftbaza hujjatlari
-    if user.depot_id is not None:
-        stmt = stmt.where(Document.depot_id == user.depot_id)
+    # Operator faqat o'z neftbazasi hujjatlarini ko'radi; administrator — barchasini
+    scope = depot_scope(user)
+    if scope is not None:
+        stmt = stmt.where(Document.depot_id.in_(scope))
     if status:
         stmt = stmt.where(Document.status == status)
     if doc_type:
@@ -989,6 +1048,99 @@ async def list_documents(
             for r in rows]
 
 
+def build_detail(doc, line_rows, author: str, shift_status: str,
+                 user: CurrentUser) -> DocumentDetailOut:
+    """Hujjat va uning qatorlaridan to'liq ko'rinish yig'adi.
+
+    Bitta hujjat uchun ham, jurnal uchun ham shu funksiya ishlatiladi —
+    shunda ikkala joyda ma'lumot bir xil bo'ladi.
+    """
+    lines = []
+    for line_row in line_rows:
+        line = line_row.DocumentLine
+        volume = line.calc_volume_l or Decimal("0")
+        mass = line.calc_mass_kg or Decimal("0")
+        doc_mass = line.doc_mass_kg or Decimal("0")
+        deviation = (
+            ((mass - doc_mass) / doc_mass * 100).quantize(THREE_PLACES, ROUND_HALF_UP)
+            if doc_mass else Decimal("0")
+        )
+        lines.append(LineOut(
+            line_id=line.id, tank=line_row.tank, volume_l=volume, mass_kg=mass,
+            doc_mass_kg=doc_mass,
+            fact_mass_kg=line.fact_mass_kg, diff_kg=line.diff_kg,
+            norm_pct=line.norm_pct, tolerance_kg=line.tolerance_kg,
+            shortage_surplus_kg=line.shortage_surplus_kg, accepted_kg=line.accepted_kg,
+            deviation_pct=deviation,
+        ))
+
+    operation_key = next(k for k, spec in OP_SPEC.items()
+                         if spec["doc_type"] == doc.doc_type
+                         and spec["operation"] == doc.operation)
+
+    values: dict[str, object] = {name: getattr(doc, name) for name in HEADER_FIELDS}
+    values["counterparty_id"] = doc.counterparty_id
+    first = line_rows[0].DocumentLine if line_rows else None
+    if first is not None:
+        values.update({name: getattr(first, name) for name in QUANTITY_FIELDS})
+        values["tank_id"] = first.tank_id
+        values["product_id"] = first.product_id
+
+    return DocumentDetailOut(
+        document_id=doc.id, number=doc.number, doc_type=doc.doc_type,
+        operation=doc.operation, operation_key=operation_key, doc_date=doc.doc_date,
+        status=doc.status, depot_id=doc.depot_id, shift_id=doc.shift_id,
+        shift_status=shift_status, ttn_number=doc.ttn_number, created_by=author,
+        # Administrator yopilgan smenadagi hujjatni ham tahrirlay oladi
+        editable=(doc.status in EDITABLE_STATUSES
+                  and (shift_status == "open" or user.role == "admin")),
+        fields={k: v for k, v in values.items() if v is not None},
+        lines=lines,
+    )
+
+
+@app.get("/documents/journal", response_model=list[DocumentDetailOut])
+async def documents_journal(
+    limit: int = Query(default=200, ge=1, le=500),
+    session: AsyncSession = Depends(get_session),
+    user: CurrentUser = Depends(get_current_user),
+):
+    """Jurnal: hujjatlar to'liq ma'lumoti bilan, bitta so'rovda.
+
+    Interfeys jurnalni ko'rsatish uchun har bir hujjatni alohida so'rashi
+    kerak emas — bu yuzlab so'rovni ikkitaga qisqartiradi.
+    """
+    stmt = (
+        select(Document, Shift.status.label("shift_status"), User.full_name.label("author"))
+        .join(Shift, Shift.id == Document.shift_id)
+        .join(User, User.id == Document.created_by)
+        .order_by(Document.doc_date.desc(), Document.id.desc())
+        .limit(limit)
+    )
+    scope = depot_scope(user)
+    if scope is not None:
+        stmt = stmt.where(Document.depot_id.in_(scope))
+    rows = (await session.execute(stmt)).all()
+    if not rows:
+        return []
+
+    ids = [r.Document.id for r in rows]
+    line_rows = (await session.execute(
+        select(DocumentLine, Tank.code.label("tank"))
+        .join(Tank, Tank.id == DocumentLine.tank_id)
+        .where(DocumentLine.document_id.in_(ids))
+        .order_by(DocumentLine.id)
+    )).all()
+
+    by_document: dict[int, list] = {}
+    for line_row in line_rows:
+        by_document.setdefault(line_row.DocumentLine.document_id, []).append(line_row)
+
+    return [build_detail(r.Document, by_document.get(r.Document.id, []),
+                         r.author, r.shift_status, user)
+            for r in rows]
+
+
 @app.get("/documents/{document_id}", response_model=DocumentDetailOut)
 async def get_document(document_id: int,
                        session: AsyncSession = Depends(get_session),
@@ -1004,7 +1156,8 @@ async def get_document(document_id: int,
         raise HTTPException(404, f"{document_id} raqamli hujjat topilmadi")
 
     doc = row.Document
-    if user.depot_id is not None and doc.depot_id != user.depot_id:
+    scope = depot_scope(user)
+    if scope is not None and doc.depot_id not in scope:
         raise HTTPException(403, "Bu hujjat boshqa neftbazaga tegishli")
 
     line_rows = (await session.execute(
@@ -1014,55 +1167,7 @@ async def get_document(document_id: int,
         .order_by(DocumentLine.id)
     )).all()
 
-    lines = []
-    for line_row in line_rows:
-        line = line_row.DocumentLine
-        volume = line.calc_volume_l or Decimal("0")
-        mass = line.calc_mass_kg or Decimal("0")
-        doc_mass = line.doc_mass_kg or Decimal("0")
-        deviation = (
-            ((mass - doc_mass) / doc_mass * 100).quantize(THREE_PLACES, ROUND_HALF_UP)
-            if doc_mass else Decimal("0")
-        )
-        lines.append(LineOut(
-            line_id=line.id,
-            tank=line_row.tank,
-            volume_l=volume,
-            mass_kg=mass,
-            doc_mass_kg=doc_mass,
-            deviation_pct=deviation,
-        ))
-
-    operation_key = next(k for k, s in OP_SPEC.items()
-                         if s["doc_type"] == doc.doc_type and s["operation"] == doc.operation)
-
-    # Forma maydonlarini bitta lug'atga yig'amiz: sarlavha hujjatdan,
-    # miqdorlar birinchi qatordan.
-    values: dict[str, object] = {name: getattr(doc, name) for name in HEADER_FIELDS}
-    values["counterparty_id"] = doc.counterparty_id
-    first = line_rows[0].DocumentLine if line_rows else None
-    if first is not None:
-        values.update({name: getattr(first, name) for name in QUANTITY_FIELDS})
-        values["tank_id"] = first.tank_id
-        values["product_id"] = first.product_id
-
-    return DocumentDetailOut(
-        document_id=doc.id,
-        number=doc.number,
-        doc_type=doc.doc_type,
-        operation=doc.operation,
-        operation_key=operation_key,
-        doc_date=doc.doc_date,
-        status=doc.status,
-        depot_id=doc.depot_id,
-        shift_id=doc.shift_id,
-        shift_status=row.shift_status,
-        ttn_number=doc.ttn_number,
-        created_by=row.author,
-        editable=(doc.status in EDITABLE_STATUSES and row.shift_status == "open"),
-        fields={k: v for k, v in values.items() if v is not None},
-        lines=lines,
-    )
+    return build_detail(doc, line_rows, row.author, row.shift_status, user)
 
 
 # ---------------------------------------------------------------------------
@@ -1108,7 +1213,8 @@ async def cancel_document(document_id: int, data: CancelIn,
             )
             if doc is None:
                 raise HTTPException(404, f"{document_id} raqamli hujjat topilmadi")
-            if user.depot_id is not None and doc.depot_id != user.depot_id:
+            scope = depot_scope(user)
+            if scope is not None and doc.depot_id not in scope:
                 raise HTTPException(403, "Bu hujjat boshqa neftbazaga tegishli")
             if doc.status == "pending_approval":
                 raise HTTPException(

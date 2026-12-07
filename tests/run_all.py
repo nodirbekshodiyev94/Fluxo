@@ -1,0 +1,95 @@
+"""Barcha testlarni ketma-ket yuritadi va umumiy natijani chiqaradi.
+
+Ishlatish:
+
+    cd tests
+    python run_all.py              # barchasi
+    python run_all.py balance      # nomida "balance" bor testlar
+
+Server ishlab turgan bo'lishi kerak. Boshqa portda bo'lsa:
+
+    $env:FLUXO_URL = "http://127.0.0.1:8010"
+"""
+import os
+import pathlib
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+HOST = os.environ.get("FLUXO_URL", "http://127.0.0.1:8000").rstrip("/")
+
+#: Tartib muhim: ba'zi testlar oldingisi yaratgan ma'lumotdan foydalanadi
+ORDER = [
+    "test_proto.py",          # adapter yuklandimi, kirish ishlaydimi
+    "test_refs.py",           # spravochniklarni serverga yozish
+    "test_refs_ui.py",        # interfeys orqali qo'shish
+    "test_fixes.py",          # ro'yxat shakllari, sessiya
+    "test_tankproduct.py",    # rezervuar-mahsulot bog'lanishi
+    "test_balance.py",        # qoldiq: o'lchov + harakatlar
+    "test_user4.py",          # bazalararo ishlash
+    "test_calc.py",           # kamomad hisobi
+    "test_proto_save.py",     # prototip formasidan hujjat saqlash
+    "test_users.py",          # foydalanuvchilar API
+    "test_users_ui.py",       # foydalanuvchilar interfeysi
+]
+
+
+def server_alive() -> bool:
+    try:
+        with urllib.request.urlopen(HOST + "/health", timeout=5) as r:
+            return r.status == 200
+    except (urllib.error.URLError, OSError):
+        return False
+
+
+def main() -> int:
+    only = sys.argv[1] if len(sys.argv) > 1 else ""
+    here = pathlib.Path(__file__).parent
+
+    if not server_alive():
+        print(f"Server javob bermayapti: {HOST}")
+        print("Avval serverni ishga tushiring:  cd api  →  .\\start.ps1")
+        return 2
+
+    files = [f for f in ORDER if (here / f).exists() and (not only or only in f)]
+    extra = sorted(p.name for p in here.glob("test_*.py") if p.name not in ORDER)
+    files += [f for f in extra if not only or only in f]
+    if not files:
+        print("Mos test topilmadi")
+        return 2
+
+    print(f"Server: {HOST}")
+    print(f"Testlar: {len(files)} ta\n")
+
+    passed, failed = [], []
+    started = time.time()
+    for name in files:
+        print(f"{name:<24}", end="", flush=True)
+        proc = subprocess.run([sys.executable, str(here / name)],
+                              capture_output=True, text=True, timeout=600)
+        tail = (proc.stdout or "").strip().split("\n")[-1] if proc.stdout else ""
+        if "HAMMASI O'TDI" in tail:
+            print("o'tdi")
+            passed.append(name)
+        else:
+            print("XATO")
+            failed.append((name, tail, proc.stdout, proc.stderr))
+
+    print(f"\n{'-' * 52}")
+    print(f"O'tdi: {len(passed)} ta, xato: {len(failed)} ta "
+          f"({time.time() - started:.0f} soniya)")
+
+    for name, tail, out, err in failed:
+        print(f"\n=== {name} ===")
+        print(tail or (err or "").strip().split("\n")[-1])
+        # Xato satrlarini ko'rsatamiz
+        for line in (out or "").split("\n"):
+            if "FAIL" in line:
+                print(" ", line.strip())
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

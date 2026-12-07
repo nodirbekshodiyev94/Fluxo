@@ -6,7 +6,7 @@ faqat tahrirlanadi (rezervuar esa 'decommissioned' holatiga o'tkaziladi).
 """
 import csv
 import io
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
@@ -16,10 +16,10 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth import CurrentUser, get_current_user, require_admin
-from common import db_error_text, resolve_depot
+from common import apply_depot_filter, db_error_text, depot_scope, resolve_depot
 from database import get_session
 from models import (AuditLog, Counterparty, Depot, LookupValue, LossNorm, Product,
-                    Tank, TankCalibration)
+                    Tank, TankCalibration, MovementLedger,)
 
 router = APIRouter(prefix="/refs", tags=["refs"])
 
@@ -39,11 +39,16 @@ class ProductIn(BaseModel):
     code_1c: str = Field(min_length=1, max_length=50, description="1C dagi kod")
     name: str = Field(min_length=1, max_length=120)
     density: Decimal = Field(gt=0, lt=10, description="Zichlik, kg/l (masalan, 0.745)")
+    depot_id: int | None = Field(default=None,
+        description="Neftbazaga biriktirish; bo'sh bo'lsa barcha bazalarda ko'rinadi")
 
 
 class ProductPatch(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     density: Decimal | None = Field(default=None, gt=0, lt=10)
+    depot_id: int | None = None
+    is_active: bool | None = Field(default=None,
+        description="false — arxivga olinadi, yangi hujjatlarda tanlanmaydi")
 
 
 class ProductOut(BaseModel):
@@ -51,13 +56,16 @@ class ProductOut(BaseModel):
     code_1c: str
     name: str
     density: Decimal
+    depot_id: int | None = None
+    is_active: bool = True
 
 
 @router.get("/products", response_model=list[ProductOut])
 async def list_products(session: AsyncSession = Depends(get_session),
                         user: CurrentUser = Depends(get_current_user)):
     rows = (await session.scalars(select(Product).order_by(Product.name))).all()
-    return [ProductOut(id=p.id, code_1c=p.code_1c, name=p.name, density=p.density) for p in rows]
+    return [ProductOut(id=p.id, code_1c=p.code_1c, name=p.name, density=p.density,
+                       depot_id=p.depot_id, is_active=p.is_active) for p in rows]
 
 
 @router.post("/products", response_model=ProductOut, status_code=201)
@@ -67,7 +75,7 @@ async def create_product(data: ProductIn,
     try:
         async with session.begin():
             product = Product(code_1c=data.code_1c.strip(), name=data.name.strip(),
-                              density=data.density)
+                              density=data.density, depot_id=data.depot_id)
             session.add(product)
             await session.flush()
             session.add(audit(admin, "products", product.id, "product_created",
@@ -75,8 +83,9 @@ async def create_product(data: ProductIn,
             await session.refresh(product)
     except DBAPIError as error:
         raise HTTPException(409, db_error_text(error))
-    return ProductOut(id=product.id, code_1c=product.code_1c,
-                      name=product.name, density=product.density)
+    return ProductOut(id=product.id, code_1c=product.code_1c, name=product.name,
+                      density=product.density, depot_id=product.depot_id,
+                      is_active=product.is_active)
 
 
 @router.patch("/products/{product_id}", response_model=ProductOut)
@@ -101,6 +110,12 @@ async def update_product(product_id: int, data: ProductPatch,
             if data.density is not None and data.density != product.density:
                 changes["density"] = {"old": str(product.density), "new": str(data.density)}
                 product.density = data.density
+            if data.depot_id is not None and data.depot_id != product.depot_id:
+                changes["depot_id"] = {"old": product.depot_id, "new": data.depot_id}
+                product.depot_id = data.depot_id
+            if data.is_active is not None and data.is_active != product.is_active:
+                changes["is_active"] = {"old": product.is_active, "new": data.is_active}
+                product.is_active = data.is_active
             if changes:
                 session.add(audit(admin, "products", product.id, "product_updated", changes))
                 await session.flush()
@@ -108,8 +123,9 @@ async def update_product(product_id: int, data: ProductPatch,
                 await session.refresh(product)
     except DBAPIError as error:
         raise HTTPException(409, db_error_text(error))
-    return ProductOut(id=product.id, code_1c=product.code_1c,
-                      name=product.name, density=product.density)
+    return ProductOut(id=product.id, code_1c=product.code_1c, name=product.name,
+                      density=product.density, depot_id=product.depot_id,
+                      is_active=product.is_active)
 
 
 # ---------------------------------------------------------------------------
@@ -129,6 +145,8 @@ class CounterpartyPatch(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=200)
     inn: str | None = Field(default=None, pattern=r"^[0-9]{9}$")
     kind: str | None = None
+    is_active: bool | None = Field(default=None,
+        description="false — arxivga olinadi, yangi hujjatlarda tanlanmaydi")
 
 
 class CounterpartyOut(BaseModel):
@@ -137,6 +155,7 @@ class CounterpartyOut(BaseModel):
     name: str
     inn: str | None
     kind: str
+    is_active: bool = True
 
 
 def check_kind(kind: str | None) -> None:
@@ -153,7 +172,8 @@ async def list_counterparties(kind: str | None = None,
     if kind:
         stmt = stmt.where(Counterparty.kind == kind)
     rows = (await session.scalars(stmt)).all()
-    return [CounterpartyOut(id=c.id, code_1c=c.code_1c, name=c.name, inn=c.inn, kind=c.kind)
+    return [CounterpartyOut(id=c.id, code_1c=c.code_1c, name=c.name, inn=c.inn,
+                            kind=c.kind, is_active=c.is_active)
             for c in rows]
 
 
@@ -173,7 +193,7 @@ async def create_counterparty(data: CounterpartyIn,
     except DBAPIError as error:
         raise HTTPException(409, db_error_text(error))
     return CounterpartyOut(id=item.id, code_1c=item.code_1c, name=item.name,
-                           inn=item.inn, kind=item.kind)
+                           inn=item.inn, kind=item.kind, is_active=item.is_active)
 
 
 @router.patch("/counterparties/{counterparty_id}", response_model=CounterpartyOut)
@@ -201,7 +221,7 @@ async def update_counterparty(counterparty_id: int, data: CounterpartyPatch,
     except DBAPIError as error:
         raise HTTPException(409, db_error_text(error))
     return CounterpartyOut(id=item.id, code_1c=item.code_1c, name=item.name,
-                           inn=item.inn, kind=item.kind)
+                           inn=item.inn, kind=item.kind, is_active=item.is_active)
 
 
 # ---------------------------------------------------------------------------
@@ -213,13 +233,33 @@ TANK_STATUSES = ("active", "maintenance", "decommissioned")
 class TankIn(BaseModel):
     code: str = Field(min_length=1, max_length=50, description="Rezervuar raqami, masalan R-1")
     capacity_l: Decimal = Field(gt=0, description="Nominal sig'im, litr")
+    kind: str | None = Field(default=None, max_length=20, description="RVS / RGS")
+    capacity_label: str | None = Field(default=None, max_length=40,
+                                       description="Hajm belgisi, masalan V-1000")
     product_id: int | None = Field(default=None, description="Biriktirilgan mahsulot")
     depot_id: int | None = Field(default=None, description="Neftbaza (bo'sh bo'lsa — sizniki)")
 
 
+class TankMeasurementIn(BaseModel):
+    """Qo'lda o'lchash natijasi.
+
+    Yuborilganda rezervuarning o'lchov vaqti yangilanadi va qoldiq shu
+    qiymatdan boshlab qayta hisoblanadi.
+    """
+    level_cm: Decimal | None = Field(default=None, ge=0, description="Umumiy sath, sm")
+    volume_l: Decimal | None = Field(default=None, ge=0, description="Umumiy hajm, litr")
+    net_l: Decimal | None = Field(default=None, ge=0, description="Sof hajm, litr")
+    net_kg: Decimal | None = Field(default=None, ge=0, description="Sof og'irlik, kg")
+    density: Decimal | None = Field(default=None, gt=0, lt=10, description="Zichlik, kg/l")
+
+
 class TankPatch(BaseModel):
     capacity_l: Decimal | None = Field(default=None, gt=0)
+    capacity_label: str | None = Field(default=None, max_length=40)
+    kind: str | None = Field(default=None, max_length=20)
     product_id: int | None = None
+    measurement: TankMeasurementIn | None = Field(
+        default=None, description="Qo'lda o'lchash natijasi; yuborilsa qoldiq shundan boshlanadi")
     status: str | None = Field(default=None, description=" | ".join(TANK_STATUSES))
 
 
@@ -228,11 +268,46 @@ class TankRefOut(BaseModel):
     depot_id: int
     code: str
     capacity_l: Decimal
+    capacity_label: str | None = None
+    kind: str | None = None
     product_id: int | None
     product: str | None
+    # Oxirgi qo'lda o'lchov
+    measured_level_cm: Decimal | None = None
+    measured_volume_l: Decimal | None = None
+    measured_net_l: Decimal | None = None
+    measured_net_kg: Decimal | None = None
+    measured_density: Decimal | None = None
+    measured_at: datetime | None = None
+    # Joriy qoldiq: o'lchov + keyingi kirim - keyingi chiqim
+    balance_kg: Decimal = Decimal("0")
+    balance_l: Decimal | None = None
     status: str
     calibration_rows: int
     calibration_valid_from: date | None
+
+
+async def tank_balance(session: AsyncSession, tank: Tank) -> Decimal:
+    """Rezervuarning joriy qoldig'i, kg.
+
+    main.current_balance() bilan bir xil qoida: oxirgi qo'lda o'lchov
+    ustiga undan keyingi kirim/chiqimlar qo'shiladi. Spravochnik va
+    Boshqaruv paneli shu bitta hisobdan oziqlanadi.
+    """
+    if tank.measured_at is not None and tank.measured_net_kg is not None:
+        delta = await session.scalar(
+            select(func.coalesce(func.sum(MovementLedger.mass_kg), 0))
+            .where(MovementLedger.tank_id == tank.id,
+                   MovementLedger.posted_at > tank.measured_at)
+        )
+        return tank.measured_net_kg + (delta or Decimal("0"))
+
+    value = await session.scalar(
+        select(MovementLedger.balance_after_kg)
+        .where(MovementLedger.tank_id == tank.id)
+        .order_by(MovementLedger.id.desc()).limit(1)
+    )
+    return value if value is not None else Decimal("0")
 
 
 async def tank_row_out(session: AsyncSession, tank: Tank) -> TankRefOut:
@@ -249,9 +324,22 @@ async def tank_row_out(session: AsyncSession, tank: Tank) -> TankRefOut:
             select(func.count()).select_from(TankCalibration)
             .where(TankCalibration.tank_id == tank.id, TankCalibration.valid_from == latest)
         ) or 0
+    # Joriy qoldiq: oxirgi o'lchov + keyingi harakatlar
+    balance_kg = await tank_balance(session, tank)
+    density = tank.measured_density
+    balance_l = (balance_kg / density).quantize(Decimal("0.001")) if density else None
+
     return TankRefOut(
         id=tank.id, depot_id=tank.depot_id, code=tank.code, capacity_l=tank.capacity_l,
-        product_id=tank.product_id, product=product_name, status=tank.status,
+        capacity_label=tank.capacity_label,
+        kind=tank.kind, product_id=tank.product_id, product=product_name, status=tank.status,
+        measured_level_cm=tank.measured_level_cm,
+        measured_volume_l=tank.measured_volume_l,
+        measured_net_l=tank.measured_net_l,
+        measured_net_kg=tank.measured_net_kg,
+        measured_density=tank.measured_density,
+        measured_at=tank.measured_at,
+        balance_kg=balance_kg, balance_l=balance_l,
         calibration_rows=rows, calibration_valid_from=latest,
     )
 
@@ -261,9 +349,8 @@ async def list_tanks(depot_id: int | None = None,
                      session: AsyncSession = Depends(get_session),
                      user: CurrentUser = Depends(get_current_user)):
     """Rezervuarlar ro'yxati: har birida kalibrovka jadvali bor-yo'qligi ko'rinadi."""
-    resolved = await resolve_depot(session, user, depot_id)
-    tanks = (await session.scalars(
-        select(Tank).where(Tank.depot_id == resolved).order_by(Tank.code))).all()
+    stmt = apply_depot_filter(select(Tank), Tank.depot_id, user, depot_id)
+    tanks = (await session.scalars(stmt.order_by(Tank.code))).all()
     return [await tank_row_out(session, t) for t in tanks]
 
 
@@ -281,7 +368,8 @@ async def create_tank(data: TankIn,
                     raise HTTPException(404, f"{data.product_id} raqamli mahsulot topilmadi")
             tank = Tank(depot_id=depot_id, code=data.code.strip(),
                         capacity_l=data.capacity_l, product_id=data.product_id,
-                        status="active")
+                        kind=(data.kind or None),
+                        capacity_label=(data.capacity_label or None), status="active")
             session.add(tank)
             await session.flush()
             session.add(audit(admin, "tanks", tank.id, "tank_created",
@@ -305,7 +393,8 @@ async def update_tank(tank_id: int, data: TankPatch,
                 select(Tank).where(Tank.id == tank_id).with_for_update())
             if tank is None:
                 raise HTTPException(404, f"{tank_id} raqamli rezervuar topilmadi")
-            if admin.depot_id is not None and tank.depot_id != admin.depot_id:
+            scope = depot_scope(admin)
+            if scope is not None and tank.depot_id not in scope:
                 raise HTTPException(403, "Bu rezervuar boshqa neftbazaga tegishli")
 
             changes = {}
@@ -319,9 +408,46 @@ async def update_tank(tank_id: int, data: TankPatch,
                     raise HTTPException(404, f"{data.product_id} raqamli mahsulot topilmadi")
                 changes["product_id"] = {"old": tank.product_id, "new": data.product_id}
                 tank.product_id = data.product_id
+            if data.kind is not None and data.kind != tank.kind:
+                changes["kind"] = {"old": tank.kind, "new": data.kind}
+                tank.kind = data.kind
+            if data.capacity_label is not None and data.capacity_label != tank.capacity_label:
+                changes["capacity_label"] = {"old": tank.capacity_label,
+                                             "new": data.capacity_label}
+                tank.capacity_label = data.capacity_label
             if data.status is not None and data.status != tank.status:
                 changes["status"] = {"old": tank.status, "new": data.status}
                 tank.status = data.status
+
+            if data.measurement is not None:
+                # Qo'lda o'lchash natijasi: hisob shu paytdan qayta boshlanadi.
+                # Yetishmagan qiymatni zichlik orqali to'ldiramiz, shunda
+                # operator kg yoki litrdan bittasini kiritsa yetarli bo'ladi.
+                m = data.measurement
+                density = m.density if m.density is not None else tank.measured_density
+                net_kg, net_l = m.net_kg, m.net_l
+                if density:
+                    if net_kg is None and net_l is not None:
+                        net_kg = (net_l * density).quantize(Decimal("0.001"))
+                    elif net_l is None and net_kg is not None:
+                        net_l = (net_kg / density).quantize(Decimal("0.001"))
+                if net_kg is None:
+                    raise HTTPException(
+                        422, "O'lchov uchun sof og'irlik (kg) yoki sof hajm (litr) "
+                             "va zichlik kerak")
+
+                before = await tank_balance(session, tank)
+                tank.measured_level_cm = m.level_cm
+                tank.measured_volume_l = m.volume_l
+                tank.measured_net_l = net_l
+                tank.measured_net_kg = net_kg
+                tank.measured_density = density
+                tank.measured_at = datetime.now(timezone.utc)
+                changes["measurement"] = {
+                    "old_balance_kg": str(before), "new_balance_kg": str(net_kg),
+                    "level_cm": str(m.level_cm), "density": str(density),
+                }
+
             if changes:
                 session.add(audit(admin, "tanks", tank.id, "tank_updated", changes))
                 await session.flush()
@@ -405,7 +531,8 @@ async def get_tank_for_admin(session: AsyncSession, tank_id: int, admin: Current
     tank = await session.scalar(select(Tank).where(Tank.id == tank_id))
     if tank is None:
         raise HTTPException(404, f"{tank_id} raqamli rezervuar topilmadi")
-    if admin.depot_id is not None and tank.depot_id != admin.depot_id:
+    scope = depot_scope(admin)
+    if scope is not None and tank.depot_id not in scope:
         raise HTTPException(403, "Bu rezervuar boshqa neftbazaga tegishli")
     return tank
 
@@ -499,8 +626,21 @@ async def load_calibration_csv(tank_id: int,
 
 
 # ---------------------------------------------------------------------------
-# Neftbazalar (faqat o'qish: yangi neftbaza kamdan-kam qo'shiladi)
+# Neftbazalar
 # ---------------------------------------------------------------------------
+class DepotIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    code: str | None = Field(default=None, max_length=50,
+                             description="Qisqa kod; ko'rsatilmasa nomdan yasaladi")
+    address: str | None = Field(default=None, max_length=300)
+
+
+class DepotPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    address: str | None = Field(default=None, max_length=300)
+    is_active: bool | None = None
+
+
 class DepotOut(BaseModel):
     id: int
     code: str
@@ -508,11 +648,92 @@ class DepotOut(BaseModel):
     is_active: bool
 
 
+def _depot_code(name: str, taken: set[str]) -> str:
+    """Nomdan qisqa kod yasaydi: "Zirabod neftbazasi" -> "ZIRABOD-NEFTBAZASI"."""
+    base = "".join(ch if ch.isalnum() else "-" for ch in name.upper())
+    base = "-".join(part for part in base.split("-") if part)[:40] or "BAZA"
+    code, n = base, 1
+    while code in taken:
+        n += 1
+        code = f"{base}-{n}"
+    return code
+
+
 @router.get("/depots", response_model=list[DepotOut])
 async def list_depots(session: AsyncSession = Depends(get_session),
                       user: CurrentUser = Depends(get_current_user)):
     rows = (await session.scalars(select(Depot).order_by(Depot.name))).all()
     return [DepotOut(id=d.id, code=d.code, name=d.name, is_active=d.is_active) for d in rows]
+
+
+@router.post("/depots", response_model=DepotOut, status_code=201)
+async def create_depot(data: DepotIn,
+                       session: AsyncSession = Depends(get_session),
+                       admin: CurrentUser = Depends(require_admin)):
+    """Yangi neftbaza qo'shadi."""
+    try:
+        async with session.begin():
+            taken = set((await session.scalars(select(Depot.code))).all())
+            depot = Depot(
+                name=data.name.strip(),
+                code=(data.code or "").strip() or _depot_code(data.name.strip(), taken),
+                address=(data.address or None),
+                is_active=True,
+            )
+            session.add(depot)
+            await session.flush()
+            session.add(audit(admin, "depots", depot.id, "depot_created",
+                              {"code": depot.code, "name": depot.name}))
+            await session.refresh(depot)
+    except DBAPIError as error:
+        raise HTTPException(409, db_error_text(error))
+    return DepotOut(id=depot.id, code=depot.code, name=depot.name, is_active=depot.is_active)
+
+
+@router.patch("/depots/{depot_id}", response_model=DepotOut)
+async def update_depot(depot_id: int, data: DepotPatch,
+                       session: AsyncSession = Depends(get_session),
+                       admin: CurrentUser = Depends(require_admin)):
+    """Neftbaza nomini o'zgartiradi yoki uni arxivga oladi.
+
+    Neftbaza o'chirilmaydi: unga bog'langan rezervuarlar, hujjatlar va
+    harakatlar jurnali saqlanib qolishi kerak. `is_active=false` qilinganda
+    baza ro'yxatlarda ko'rinmaydi, lekin eski ma'lumotlar buzilmaydi.
+    """
+    try:
+        async with session.begin():
+            depot = await session.scalar(
+                select(Depot).where(Depot.id == depot_id).with_for_update())
+            if depot is None:
+                raise HTTPException(404, f"{depot_id} raqamli neftbaza topilmadi")
+
+            changes: dict = {}
+            if data.name is not None and data.name.strip() != depot.name:
+                changes["name"] = {"old": depot.name, "new": data.name.strip()}
+                depot.name = data.name.strip()
+            if data.address is not None and data.address != depot.address:
+                changes["address"] = {"old": depot.address, "new": data.address}
+                depot.address = data.address
+            if data.is_active is not None and data.is_active != depot.is_active:
+                if not data.is_active:
+                    # Faol rezervuari bor bazani arxivga olishga yo'l qo'ymaymiz
+                    active_tanks = await session.scalar(
+                        select(func.count()).select_from(Tank)
+                        .where(Tank.depot_id == depot.id, Tank.status == "active")) or 0
+                    if active_tanks:
+                        raise HTTPException(
+                            409, f"{depot.name} bazasida {active_tanks} ta faol rezervuar bor. "
+                                 f"Avval ularni arxivga oling")
+                changes["is_active"] = {"old": depot.is_active, "new": data.is_active}
+                depot.is_active = data.is_active
+
+            if changes:
+                session.add(audit(admin, "depots", depot.id, "depot_updated", changes))
+                await session.flush()
+                await session.refresh(depot)
+    except DBAPIError as error:
+        raise HTTPException(409, db_error_text(error))
+    return DepotOut(id=depot.id, code=depot.code, name=depot.name, is_active=depot.is_active)
 
 
 # ---------------------------------------------------------------------------
@@ -537,13 +758,10 @@ async def list_loss_norms(depot_id: int | None = None,
                           session: AsyncSession = Depends(get_session),
                           user: CurrentUser = Depends(get_current_user)):
     """Me'yorlar ro'yxati. Me'yori yo'q mahsulot uchun farq 0% deb hisoblanadi."""
-    resolved = await resolve_depot(session, user, depot_id)
-    rows = (await session.execute(
-        select(LossNorm, Product.name)
-        .join(Product, Product.id == LossNorm.product_id)
-        .where(LossNorm.depot_id == resolved)
-        .order_by(Product.name)
-    )).all()
+    stmt = apply_depot_filter(
+        select(LossNorm, Product.name).join(Product, Product.id == LossNorm.product_id),
+        LossNorm.depot_id, user, depot_id)
+    rows = (await session.execute(stmt.order_by(Product.name))).all()
     return [LossNormOut(id=r.LossNorm.id, depot_id=r.LossNorm.depot_id,
                         product_id=r.LossNorm.product_id, product=r.name,
                         percent=r.LossNorm.percent) for r in rows]
@@ -594,18 +812,22 @@ async def set_loss_norm(data: LossNormIn,
 # ---------------------------------------------------------------------------
 # Yordamchi ro'yxatlar: avtomobil, pritsep, haydovchi, joy, viloyat, qurilma
 # ---------------------------------------------------------------------------
-LOOKUP_KINDS = ("auto", "trailer", "driver", "place", "region", "installation")
+LOOKUP_KINDS = ("auto", "trailer", "driver", "place", "region", "installation",
+                "organization")
 
 
 class LookupIn(BaseModel):
     kind: str = Field(description=" | ".join(LOOKUP_KINDS))
     value: str = Field(min_length=1, max_length=200)
+    note: str | None = Field(default=None, max_length=200,
+        description="Avtomobil/pritsep uchun tashkilot, tashkilot uchun STIR")
 
 
 class LookupOut(BaseModel):
     id: int
     kind: str
     value: str
+    note: str | None = None
 
 
 def check_lookup_kind(kind: str | None) -> None:
@@ -624,7 +846,7 @@ async def list_lookups(kind: str | None = None,
     if kind:
         stmt = stmt.where(LookupValue.kind == kind)
     rows = (await session.scalars(stmt)).all()
-    return [LookupOut(id=r.id, kind=r.kind, value=r.value) for r in rows]
+    return [LookupOut(id=r.id, kind=r.kind, value=r.value, note=r.note) for r in rows]
 
 
 @router.post("/lookups", response_model=LookupOut, status_code=201)
@@ -634,14 +856,15 @@ async def create_lookup(data: LookupIn,
     check_lookup_kind(data.kind)
     try:
         async with session.begin():
-            item = LookupValue(kind=data.kind, value=data.value.strip())
+            item = LookupValue(kind=data.kind, value=data.value.strip(),
+                               note=(data.note or None))
             session.add(item)
             await session.flush()
             session.add(audit(admin, "lookup_values", item.id, "lookup_created",
                               {"kind": item.kind, "value": item.value}))
     except DBAPIError as error:
         raise HTTPException(409, db_error_text(error))
-    return LookupOut(id=item.id, kind=item.kind, value=item.value)
+    return LookupOut(id=item.id, kind=item.kind, value=item.value, note=item.note)
 
 
 @router.delete("/lookups/{lookup_id}", status_code=204)

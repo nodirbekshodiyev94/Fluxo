@@ -309,13 +309,23 @@ def calculate(operation: str, data: dict, norm_pct: Decimal) -> dict:
     diff = q3(fact_mass - doc_mass)
     tolerance = q3(doc_mass * norm_pct / 100)
     within = abs(diff) <= tolerance
-    # Me'yordan ortgan qism: chegaradan oshgan farqning ortiqcha qismi
+    # Me'yordan ortgan qism: chegaradan oshgan farqning ortiqcha qismi.
+    # Bu son dalolatnoma kerakmi-yo'qmi degan savolga javob beradi.
     excess = q3(Decimal("0")) if within else q3(diff - (tolerance if diff > 0 else -tolerance))
     result.update({
         "diff_kg": diff, "norm_pct": qnorm(norm_pct), "tolerance_kg": tolerance,
         "shortage_surplus_kg": excess,
-        # Me'yor ichida bo'lsa — nakladnoy, oshsa — fakt qabul qilinadi
-        "accepted_kg": doc_mass if within else fact_mass,
-        "accepted_volume_l": doc_volume if within else fact_volume,
+        # Rezervuarga HAR DOIM fakt miqdori yoziladi.
+        #
+        # Avval me'yor ichidagi farqda nakladnoy miqdori qabul qilinardi.
+        # Lekin rezervuarga jismonan fakt miqdori quyiladi: nakladnoyni yozish
+        # qoldiqni oshirib yuboradi va smena oxiridagi qo'lda o'lchovda
+        # yo'qdan paydo bo'lgan kamomad chiqadi.
+        #
+        # Me'yor farqni YASHIRMAYDI, balki uni tasniflaydi:
+        #   me'yor ichida — tabiiy yo'qotish, dalolatnoma kerak emas
+        #   me'yordan oshsa — dalolatnoma tuziladi (shortage_surplus_kg)
+        "accepted_kg": fact_mass,
+        "accepted_volume_l": fact_volume,
     })
     return result

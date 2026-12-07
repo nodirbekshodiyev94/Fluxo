@@ -12,7 +12,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth import CurrentUser, get_current_user
-from common import db_error_text, resolve_depot
+from common import apply_depot_filter, db_error_text, resolve_depot
 from database import get_session
 from models import AuditLog, Document, Measurement, Shift, Tank, User
 
@@ -250,19 +250,16 @@ async def list_shifts(depot_id: int | None = None,
                       user: CurrentUser = Depends(get_current_user)):
     """Oxirgi smenalar ro'yxati (yangisidan eskisiga)."""
     limit = max(1, min(limit, 100))
-    resolved_depot = await resolve_depot(session, user, depot_id)
 
     opener = User.__table__.alias("opener")
     closer = User.__table__.alias("closer")
-    rows = (await session.execute(
+    stmt = apply_depot_filter(
         select(Shift, opener.c.full_name.label("opened_name"),
                closer.c.full_name.label("closed_name"))
         .outerjoin(opener, opener.c.id == Shift.opened_by)
-        .outerjoin(closer, closer.c.id == Shift.closed_by)
-        .where(Shift.depot_id == resolved_depot)
-        .order_by(Shift.id.desc())
-        .limit(limit)
-    )).all()
+        .outerjoin(closer, closer.c.id == Shift.closed_by),
+        Shift.depot_id, user, depot_id)
+    rows = (await session.execute(stmt.order_by(Shift.id.desc()).limit(limit))).all()
 
     result = []
     for row in rows:

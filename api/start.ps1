@@ -58,7 +58,7 @@ alembic upgrade head
 if ($LASTEXITCODE -ne 0) { throw "Migratsiya bajarilmadi. Baza ishlayaptimi?" }
 
 Write-Host ""
-Write-Host "Operator oynasi: http://localhost:8000/app/" -ForegroundColor Cyan
+Write-Host "Fluxo:           http://localhost:8000/proto" -ForegroundColor Cyan
 Write-Host "API hujjatlari:  http://localhost:8000/docs" -ForegroundColor Cyan
 Write-Host "To'xtatish: Ctrl+C"
 Write-Host ""

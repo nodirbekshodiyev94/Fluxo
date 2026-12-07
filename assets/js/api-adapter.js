@@ -23,16 +23,40 @@
 
   /* ---------------------------------------------------------------- so'rov */
 
-  function token() { return sessionStorage.getItem(TOKEN_KEY) || ''; }
+  //: Oxirgi faollikdan keyin sessiya necha daqiqa amal qiladi.
+  //: Har so'rov bu vaqtni yangilaydi, shuning uchun ishlab turganda uzilmaydi.
+  const IDLE_MINUTES = 30;
+  const SEEN_KEY = 'fluxo_api_seen';
+
+  function token() { return localStorage.getItem(TOKEN_KEY) || ''; }
+
   function setToken(v) {
-    if (v) sessionStorage.setItem(TOKEN_KEY, v);
-    else sessionStorage.removeItem(TOKEN_KEY);
+    if (v) {
+      localStorage.setItem(TOKEN_KEY, v);
+      localStorage.setItem(SEEN_KEY, String(Date.now()));
+    } else {
+      localStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(SEEN_KEY);
+    }
+  }
+
+  /** Sessiya hali amal qiladimi (oxirgi faollikdan IDLE_MINUTES o'tmaganmi). */
+  function sessionAlive() {
+    const seen = Number(localStorage.getItem(SEEN_KEY) || 0);
+    return seen > 0 && (Date.now() - seen) < IDLE_MINUTES * 60 * 1000;
+  }
+
+  function touchSession() {
+    if (localStorage.getItem(TOKEN_KEY)) {
+      localStorage.setItem(SEEN_KEY, String(Date.now()));
+    }
   }
 
   async function request(path, options = {}) {
     const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
     if (token()) headers.Authorization = 'Bearer ' + token();
     const res = await fetch(API + path, { ...options, headers });
+    touchSession();                       // faollik qayd etiladi
     const text = await res.text();
     let data = null;
     try { data = text ? JSON.parse(text) : null; } catch (e) { data = { detail: text }; }
@@ -273,6 +297,48 @@
 
   /* ------------------------------------------------------------- yuklash */
 
+  /* =======================================================================
+     Serverdagi spravochniklar  <->  prototipning DB.refs tuzilmasi
+     -----------------------------------------------------------------------
+     Prototip har bir ro'yxatni o'ziga xos shaklda kutadi. Shakl mos
+     kelmasa ro'yxat bo'sh yoki "—" bo'lib ko'rinadi, shuning uchun
+     quyida har biri aniq ko'rsatilgan:
+
+       bases         ['Zirabod neftbazasi', ...]              (matn)
+       nomenclature  [{id, name, base}]
+       organizations [{id, name, inn}]
+       contractors   [{id, name, inn}]
+       autos         [{id, number, org}]
+       pricepy       [{id, number, org}]
+       drivers       ['Familiya Ism', ...]                    (matn)
+       destinations  ['Buxoro', ...]                          (matn)
+       regions       ['Buxoro viloyati', ...]                 (matn)
+       reservoirs    [{id, name, base, kind, volume, product}]
+       normPotr      [{id, base, nomenclature, percent}]
+     ======================================================================= */
+
+  //: Prototipdagi oddiy (matnli) ro'yxat -> API dagi lookup turi
+  const FLAT_LOOKUPS = {
+    drivers: 'driver', destinations: 'place',
+    regions: 'region', installations: 'installation',
+  };
+  //: Prototipdagi obyektli ro'yxat -> API dagi lookup turi.
+  //: value = asosiy maydon, note = qo'shimcha maydon.
+  const OBJECT_LOOKUPS = {
+    autos: { kind: 'auto', key: 'number', extra: 'org' },
+    pricepy: { kind: 'trailer', key: 'number', extra: 'org' },
+    organizations: { kind: 'organization', key: 'name', extra: 'inn' },
+  };
+
+  function depotName(id) {
+    const d = REF.depots.find(x => x.id === id);
+    return d ? d.name : '';
+  }
+  function depotIdByName(name) {
+    const d = REF.depots.find(x => x.name === name);
+    return d ? d.id : null;
+  }
+
   async function loadRefs() {
     const [products, counterparties, tanks, depots, lookups, norms] = await Promise.all([
       request('/refs/products'), request('/refs/counterparties'),
@@ -287,37 +353,82 @@
     REF.norms = norms.data;
   }
 
-  /** Server spravochniklarini prototipning DB.refs tuzilmasiga joylaydi.
+  /** Server spravochniklarini DB.refs ga joylaydi.
    *
-   *  Faqat API egalik qiladigan ro'yxatlar almashtiriladi. Qolganlari
-   *  (tashkilotlar, rezervuar kalibrovkasi, boshlang'ich qoldiqlar) hozircha
-   *  prototipning o'zida qoladi va brauzerda saqlanishda davom etadi.
+   *  API egalik qiladigan ro'yxatlar almashtiriladi; qolganlari
+   *  (rezervuar kalibrovkasi, boshlang'ich qoldiqlar) prototipda qoladi.
    */
   function applyRefsToDB() {
-    const byKind = kind => REF.lookups.filter(l => l.kind === kind).map(l => l.value);
     DB.refs = DB.refs || {};
-    DB.refs.bases = REF.depots.map(d => d.name);
-    DB.refs.nomenclature = REF.products.map(p => ({ id: p.id, name: p.name }));
-    DB.refs.contractors = REF.counterparties.map(c => ({ id: c.id, name: c.name, inn: c.inn || '' }));
-    DB.refs.reservoirs = REF.tanks.map(t => {
-      const depot = REF.depots.find(d => d.id === t.depot_id);
-      return { name: t.code, base: depot ? depot.name : '', volume: Number(t.capacity_l) };
+    const bases = REF.depots.filter(d => d.is_active).map(d => d.name);
+    DB.refs.bases = bases;
+    const fallbackBase = bases[0] || '';
+
+    // Nomenklatura. Neftbazasi ko'rsatilmagan mahsulot birinchi bazaga
+    // biriktiriladi — aks holda ro'yxat bazaga ko'ra filtrlanganda ko'rinmaydi.
+    DB.refs.nomenclature = REF.products
+      .filter(p => p.is_active !== false)
+      .map(p => ({ id: p.id, name: p.name, base: depotName(p.depot_id) || fallbackBase }));
+
+    DB.refs.contractors = REF.counterparties
+      .filter(c => c.is_active !== false)
+      .map(c => ({ id: c.id, name: c.name, inn: c.inn || '' }));
+
+    const liveTanks = REF.tanks.filter(t => t.status === 'active');
+
+    DB.refs.reservoirs = liveTanks.map(t => ({
+      id: t.id, name: t.code, base: depotName(t.depot_id),
+      kind: t.kind || '', volume: Number(t.capacity_l),      // sig'im, litr
+      product: t.product || '', productId: t.product_id || null,
+      density: t.measured_density != null ? Number(t.measured_density) : null,
+      // Joriy qoldiq serverda hisoblanadi: oxirgi o'lchov + keyingi harakatlar
+      balanceKg: t.balance_kg != null ? Number(t.balance_kg) : null,
+      balanceL: t.balance_l != null ? Number(t.balance_l) : null,
+    }));
+
+    // Ma'lumotnomalar -> Rezervuarlar jadvali ham shu manbadan to'ladi,
+    // shuning uchun u Boshqaruv paneli bilan bir xil sonni ko'rsatadi.
+    DB.refs.reservoirCalib = DB.refs.reservoirCalib || { main: [], pending: [] };
+    DB.refs.reservoirCalib.main = liveTanks.map(t => ({
+      id: String(t.id),
+      base: depotName(t.depot_id),
+      number: t.code,
+      levelCm: t.measured_level_cm != null ? Number(t.measured_level_cm) : '',
+      volumeLiter: t.measured_volume_l != null ? Number(t.measured_volume_l) : '',
+      density: t.measured_density != null ? Number(t.measured_density) : '',
+      // Sof miqdorlar — joriy qoldiq (o'lchov + harakatlar), o'lchovning
+      // o'zi emas: operator jadvalda haqiqiy holatni ko'rishi kerak.
+      netVolumeLiter: t.balance_l != null ? Number(t.balance_l) : '',
+      netWeightKg: t.balance_kg != null ? Number(t.balance_kg) : '',
+      productName: t.product || '',
+      capacity: t.capacity_label || '',
+    }));
+
+    // Oddiy matnli ro'yxatlar
+    Object.entries(FLAT_LOOKUPS).forEach(([tab, kind]) => {
+      DB.refs[tab] = REF.lookups.filter(l => l.kind === kind).map(l => l.value);
     });
-    DB.refs.autos = byKind('auto');
-    DB.refs.pricepy = byKind('trailer');
-    DB.refs.drivers = byKind('driver');
-    DB.refs.destinations = byKind('place');
-    DB.refs.regions = byKind('region');
-    DB.refs.installations = byKind('installation');
-    // Me'yoriy yo'qotish: {mahsulot nomi: foiz}
+
+    // Obyektli ro'yxatlar: asosiy maydon value dan, qo'shimcha note dan
+    Object.entries(OBJECT_LOOKUPS).forEach(([tab, def]) => {
+      DB.refs[tab] = REF.lookups.filter(l => l.kind === def.kind).map(l => ({
+        id: l.id, [def.key]: l.value, [def.extra]: l.note || '',
+      }));
+    });
+
+    DB.refs.normPotr = REF.norms.map(n => ({
+      id: n.id, base: depotName(n.depot_id), nomenclature: n.product,
+      percent: Number(n.percent),
+    }));
+    // Eski kod uchun: {mahsulot: foiz} ko'rinishidagi tezkor jadval
     DB.refs.lossNorms = {};
     REF.norms.forEach(n => { DB.refs.lossNorms[n.product] = Number(n.percent); });
   }
 
   async function loadDocuments() {
-    const { data: rows } = await request('/documents?limit=200');
-    const details = await Promise.all(
-      rows.map(r => request(`/documents/${r.document_id}`).then(x => x.data).catch(() => null)));
+    // Bitta so'rov: jurnal barcha hujjatlarni to'liq ma'lumoti bilan beradi.
+    // Avval har bir hujjat uchun alohida so'rov ketardi — yuzlab so'rov.
+    const { data: details } = await request('/documents/journal?limit=200');
 
     // Prototipdagi barcha turlar saqlanib qolsin: API hali qamrab olmagan
     // turlar (masalan "proizvodstvo" — blending) bo'sh ro'yxat bo'lib turadi,
@@ -350,31 +461,414 @@
 
   /* ------------------------------------------------- ustiga yozilgan funksiyalar */
 
+  const protoLoadDB = window.loadDB;
+
+  //: Yuklash davomida true. Prototipning o'z loadDB si ichida persist('refs')
+  //: ni chaqirishi mumkin — o'sha paytda DB.refs hali eski bo'ladi va
+  //: sinxronlash serverdagi yozuvlarni xato arxivlab qo'yardi.
+  let loading = false;
+
   window.loadDB = async function loadDB() {
-    if (!token()) {           // hali kirilmagan — bo'sh holat
-      DB.refs = DB.refs || {};
-      DB.docs = DB.docs || {};
-      DB.shifts = [];
-      DB.opening = DB.opening || {};
-      DB.ready = true;
-      return;
+    loading = true;
+    try { return await loadDBInner(); } finally { loading = false; }
+  };
+
+  async function loadDBInner() {
+    // Avval prototipning o'z yuklashi: rezervuar kalibrovkasi, boshlang'ich
+    // qoldiqlar va boshqa hali API da yo'q qismlar brauzerdan tiklanadi.
+    // Busiz ular har yangilashda yo'qolib ketardi.
+    if (typeof protoLoadDB === 'function') {
+      try { await protoLoadDB(); } catch (e) { /* mahalliy nusxa bo'lmasligi mumkin */ }
     }
+    if (!token()) { DB.ready = true; return; }   // hali kirilmagan
+
     await loadRefs();
-    applyRefsToDB();
-    await Promise.all([loadDocuments(), loadShifts()]);
+    applyRefsToDB();                             // server ro'yxatlari ustiga qo'yiladi
+    await Promise.all([loadDocuments(), loadShifts(), loadUsers()]);
     DB.opening = DB.opening || {};
     if (typeof rebuildLedger === 'function') rebuildLedger();
     DB.ready = true;
-  };
+  }
 
-  /* Saqlash. Hujjatlar endi serverda — ular uchun alohida qadam kerak emas.
-     Qolgan qismlar (spravochniklar, boshlang'ich qoldiqlar, smenalar) hali
-     API ga ulanmagan, shuning uchun ular oldingidek brauzerda saqlanadi.
-     Shunday qilib prototipning hech bir ekrani ishdan chiqmaydi. */
+  /* =======================================================================
+     Spravochniklarni serverga yozish
+     -----------------------------------------------------------------------
+     Prototip spravochnikni o'zgartirganda DB.refs ni yangilab, persist('refs')
+     ni chaqiradi. Quyidagi funksiya DB.refs ni serverdagi holat (REF keshi)
+     bilan solishtiradi va farqni API ga yuboradi.
+
+     O'chirish haqida: nomenklatura, kontragent, rezervuar va neftbaza
+     bazadan o'chirilmaydi — ular eski hujjatlarga bog'langan va o'chirilsa
+     tarix buziladi. Ular ARXIVGA olinadi: ro'yxatlardan yo'qoladi, yangi
+     hujjatlarda tanlanmaydi, lekin eski hujjatlar butun qoladi.
+     ======================================================================= */
+
+  //: Yangi nomenklatura uchun zichlik ko'rsatilmaganda ishlatiladigan qiymat.
+  //: Haqiqiy zichlik har bir hujjatda alohida kiritiladi, bu faqat zaxira.
+  const DEFAULT_DENSITY = 0.750;
+
+  const notes = [];           // foydalanuvchiga aytiladigan xabarlar
+
+  /** Nomdan kod yasaydi (faqat harf/raqam, katta harflar). */
+  function makeCode(name, taken) {
+    let base = String(name).toUpperCase()
+      .replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'KOD';
+    let code = base, n = 1;
+    while (taken.has(code)) { code = `${base}-${++n}`; }
+    taken.add(code);
+    return code;
+  }
+
+  const txt = v => String(v === undefined || v === null ? '' : v).trim();
+  const low = v => txt(v).toLowerCase();
+
+  /** Xabarlarni ko'rsatadi: ko'p bo'lsa bittaga yig'adi.
+   *  Avval har bir rezervuar uchun alohida xabar chiqib, ekranni to'ldirardi. */
+  function showNotes() {
+    if (!notes.length) return;
+    if (notes.length <= 3) {
+      notes.forEach(text => toast(text, 'danger'));
+      return;
+    }
+    toast(`${notes[0]} — va yana ${notes.length - 1} ta xabar`, 'danger');
+    console.warn('Fluxo spravochnik xabarlari:', notes);
+  }
+
+  /** Bitta amalni bajaradi; xato bo'lsa yozib qo'yadi va davom etadi.
+   *  Avval bitta xato butun saqlashni to'xtatib, qolgan yozuvlar
+   *  serverga yetib bormasdi. */
+  async function attempt(label, fn) {
+    try { await fn(); return true; }
+    catch (error) { notes.push(`${label}: ${error.message}`); return false; }
+  }
+
+  /** Kalibrovka yozuvidagi o'lchov serverdagidan farq qiladimi.
+   *
+   *  Faqat operator qo'lda o'zgartirgan qiymat yuboriladi. Jadvaldagi sof
+   *  miqdorlar serverdan kelgan joriy qoldiq bilan to'ldirilgani uchun,
+   *  ularni har safar qaytarib yuborish hisobni qotirib qo'yardi — shuning
+   *  uchun farq bor-yo'qligi tekshiriladi.
+   */
+  function measurementPatch(tank, calib) {
+    if (!calib) return null;
+    const n = v => (v === '' || v === null || v === undefined) ? null : Number(v);
+    const level = n(calib.levelCm);
+    const volume = n(calib.volumeLiter);
+    const density = n(calib.density);
+    const netL = n(calib.netVolumeLiter);
+    const netKg = n(calib.netWeightKg);
+    if (netKg === null && netL === null) return null;
+
+    const same = (a, b) => (a === null && b == null) ||
+      (a !== null && b != null && Math.abs(a - Number(b)) < 0.001);
+    if (same(level, tank.measured_level_cm) && same(volume, tank.measured_volume_l)
+        && same(density, tank.measured_density)
+        && same(netKg, tank.balance_kg)) {
+      return null;                      // o'zgarish yo'q
+    }
+    return { level_cm: level, volume_l: volume, net_l: netL, net_kg: netKg, density };
+  }
+
+  /** DB.refs dagi o'zgarishlarni serverga yuboradi. */
+  async function syncRefs() {
+    notes.length = 0;
+    const refs = DB.refs || {};
+
+    // ---------- neftbazalar ----------
+    const localBases = (refs.bases || []).map(txt).filter(Boolean);
+    const serverBases = REF.depots.filter(d => d.is_active);
+    for (const name of localBases) {
+      if (serverBases.some(d => d.name === name)) continue;
+      // Shu nomli baza avval arxivga olingan bo'lsa — qaytadan faollashtiramiz,
+      // yangisini yaratmaymiz (kod takrorlanmasligi kerak).
+      const archived = REF.depots.find(d => !d.is_active && d.name === name);
+      if (archived) {
+        await request(`/refs/depots/${archived.id}`, {
+          method: 'PATCH', body: JSON.stringify({ is_active: true }),
+        });
+        continue;
+      }
+      await attempt(`"${name}" neftbazasi`, () =>
+        request('/refs/depots', { method: 'POST', body: JSON.stringify({ name }) }));
+    }
+    for (const depot of serverBases) {
+      if (localBases.includes(depot.name)) continue;
+      try {
+        await request(`/refs/depots/${depot.id}`, {
+          method: 'PATCH', body: JSON.stringify({ is_active: false }),
+        });
+        notes.push(`"${depot.name}" arxivga olindi`);
+      } catch (error) {
+        notes.push(`"${depot.name}" arxivga olinmadi: ${error.message}`);
+      }
+    }
+    // Yangi baza qo'shilgan bo'lishi mumkin — keyingi qadamlar uchun yangilaymiz
+    REF.depots = (await request('/refs/depots')).data;
+
+    // ---------- nomenklatura ----------
+    const productCodes = new Set(REF.products.map(p => p.code_1c));
+    const activeProducts = REF.products.filter(p => p.is_active !== false);
+    const localNomen = (refs.nomenclature || []).filter(o => txt(o.name));
+    for (const item of localNomen) {
+      const name = txt(item.name);
+      const depotId = depotIdByName(item.base);
+      const existing = activeProducts.find(p => low(p.name) === low(name));
+      if (existing) {
+        // Baza biriktirilmagan bo'lsa to'ldiramiz
+        if (depotId && existing.depot_id !== depotId) {
+          await request(`/refs/products/${existing.id}`, {
+            method: 'PATCH', body: JSON.stringify({ depot_id: depotId }),
+          });
+        }
+        continue;
+      }
+      const archived = REF.products.find(p => p.is_active === false && low(p.name) === low(name));
+      if (archived) {                      // arxivdan qaytaramiz
+        await request(`/refs/products/${archived.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ is_active: true, depot_id: depotId }),
+        });
+        continue;
+      }
+      const added = await attempt(`"${name}" nomenklaturasi`, () =>
+        request('/refs/products', {
+          method: 'POST',
+          body: JSON.stringify({
+            code_1c: makeCode(name, productCodes), name,
+            density: DEFAULT_DENSITY, depot_id: depotId,
+          }),
+        }));
+      if (added) {
+        notes.push(`"${name}" qo'shildi — zichlik ${DEFAULT_DENSITY} deb olindi, `
+                   + `kerak bo'lsa o'zgartiring`);
+      }
+    }
+    for (const product of activeProducts) {
+      if (localNomen.some(o => low(o.name) === low(product.name))) continue;
+      await request(`/refs/products/${product.id}`, {
+        method: 'PATCH', body: JSON.stringify({ is_active: false }),
+      });
+      notes.push(`"${product.name}" arxivga olindi — eski hujjatlarda saqlanib qoladi`);
+    }
+
+    // ---------- kontragentlar ----------
+    const cpCodes = new Set(REF.counterparties.map(c => c.code_1c));
+    const activeCp = REF.counterparties.filter(c => c.is_active !== false);
+    const localCp = (refs.contractors || []).filter(o => txt(o.name));
+    for (const item of localCp) {
+      const name = txt(item.name);
+      const inn = txt(item.inn);
+      const valid = /^[0-9]{9}$/.test(inn);
+      if (inn && !valid) notes.push(`"${name}" STIRi 9 ta raqamdan iborat bo'lishi kerak — saqlanmadi`);
+      const existing = activeCp.find(c => low(c.name) === low(name));
+      if (existing) {
+        if (valid && existing.inn !== inn) {
+          await request(`/refs/counterparties/${existing.id}`, {
+            method: 'PATCH', body: JSON.stringify({ inn }),
+          });
+        }
+        continue;
+      }
+      const archivedCp = REF.counterparties.find(
+        c => c.is_active === false && low(c.name) === low(name));
+      if (archivedCp) {
+        await request(`/refs/counterparties/${archivedCp.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify(valid ? { is_active: true, inn } : { is_active: true }),
+        });
+        continue;
+      }
+      await attempt(`"${name}" kontragenti`, () =>
+        request('/refs/counterparties', {
+          method: 'POST',
+          body: JSON.stringify({
+            code_1c: makeCode(name, cpCodes), name,
+            inn: valid ? inn : null, kind: 'mixed',
+          }),
+        }));
+    }
+    for (const cp of activeCp) {
+      if (localCp.some(o => low(o.name) === low(cp.name))) continue;
+      await request(`/refs/counterparties/${cp.id}`, {
+        method: 'PATCH', body: JSON.stringify({ is_active: false }),
+      });
+      notes.push(`"${cp.name}" arxivga olindi`);
+    }
+
+    // ---------- rezervuarlar ----------
+    const activeTanks = REF.tanks.filter(t => t.status === 'active');
+    const localTanks = (refs.reservoirs || []).filter(o => txt(o.name));
+    const freshProducts = (await request('/refs/products')).data;
+    const productIdByName = name => {
+      const p = freshProducts.find(x => low(x.name) === low(name));
+      return p ? p.id : null;
+    };
+    // Kalibrovka jadvalidagi o'lchovlar (nomi bo'yicha moslanadi)
+    const calibByCode = {};
+    ((refs.reservoirCalib || {}).main || []).forEach(rec => {
+      calibByCode[txt(rec.number)] = rec;
+    });
+
+    for (const item of localTanks) {
+      const code = txt(item.name);
+      const depotId = depotIdByName(item.base);
+      const capacity = Number(item.volume);
+      const productId = item.product ? productIdByName(item.product) : null;
+      const existing = activeTanks.find(t => t.code === code);
+      const calib = calibByCode[code];
+
+      if (existing) {
+        const patch = {};
+        if (capacity > 0 && Number(existing.capacity_l) !== capacity) patch.capacity_l = capacity;
+        if (txt(item.kind) && existing.kind !== txt(item.kind)) patch.kind = txt(item.kind);
+        if (productId && existing.product_id !== productId) patch.product_id = productId;
+
+        // O'lchov o'zgargan bo'lsa serverga yuboramiz: server qoldiqni
+        // shu qiymatdan boshlab qayta hisoblaydi.
+        const m = measurementPatch(existing, calib);
+        if (m) patch.measurement = m;
+        if (calib && txt(calib.capacity) && existing.capacity_label !== txt(calib.capacity)) {
+          patch.capacity_label = txt(calib.capacity);
+        }
+
+        if (Object.keys(patch).length) {
+          await attempt(`"${code}" rezervuari`, () =>
+            request(`/refs/tanks/${existing.id}`, {
+              method: 'PATCH', body: JSON.stringify(patch),
+            }));
+        }
+        continue;
+      }
+      const archivedTank = REF.tanks.find(t => t.status !== 'active' && t.code === code);
+      if (archivedTank) {                  // arxivdan qaytaramiz
+        const patch = { status: 'active' };
+        if (capacity > 0) patch.capacity_l = capacity;
+        if (txt(item.kind)) patch.kind = txt(item.kind);
+        if (productId) patch.product_id = productId;
+        await request(`/refs/tanks/${archivedTank.id}`, {
+          method: 'PATCH', body: JSON.stringify(patch),
+        });
+        continue;
+      }
+      if (!depotId) { notes.push(`"${code}" uchun "${item.base}" neftbazasi topilmadi`); continue; }
+      if (!Number.isFinite(capacity) || capacity <= 0) {
+        notes.push(`"${code}" sig'imi ko'rsatilmagan`); continue;
+      }
+      const created = await attempt(`"${code}" rezervuari`, () =>
+        request('/refs/tanks', {
+          method: 'POST',
+          body: JSON.stringify({
+            code, capacity_l: capacity, depot_id: depotId,
+            kind: txt(item.kind) || null, product_id: productId,
+            capacity_label: calib ? (txt(calib.capacity) || null) : null,
+          }),
+        }));
+      // Yangi rezervuarning o'lchovini alohida yuboramiz
+      if (created && calib) {
+        const fresh = (await request('/refs/tanks')).data.find(t => t.code === code);
+        const m = fresh ? measurementPatch(fresh, calib) : null;
+        if (m) {
+          await attempt(`"${code}" o'lchovi`, () =>
+            request(`/refs/tanks/${fresh.id}`, {
+              method: 'PATCH', body: JSON.stringify({ measurement: m }),
+            }));
+        }
+      }
+    }
+    for (const tank of activeTanks) {
+      if (localTanks.some(o => txt(o.name) === tank.code)) continue;
+      await request(`/refs/tanks/${tank.id}`, {
+        method: 'PATCH', body: JSON.stringify({ status: 'decommissioned' }),
+      });
+      notes.push(`"${tank.code}" arxivga olindi`);
+    }
+
+    // ---------- oddiy matnli ro'yxatlar ----------
+    for (const [tab, kind] of Object.entries(FLAT_LOOKUPS)) {
+      const local = (refs[tab] || []).map(txt).filter(Boolean);
+      const server = REF.lookups.filter(l => l.kind === kind);
+      for (const value of local) {
+        if (server.some(l => l.value === value)) continue;
+        await request('/refs/lookups', {
+          method: 'POST', body: JSON.stringify({ kind, value }),
+        });
+      }
+      for (const row of server) {
+        if (local.includes(row.value)) continue;
+        await request(`/refs/lookups/${row.id}`, { method: 'DELETE' });
+      }
+    }
+
+    // ---------- obyektli ro'yxatlar (avto, pritsep, tashkilot) ----------
+    for (const [tab, def] of Object.entries(OBJECT_LOOKUPS)) {
+      const local = (refs[tab] || [])
+        .map(o => ({ value: txt(o[def.key]), note: txt(o[def.extra]) }))
+        .filter(o => o.value);
+      const server = REF.lookups.filter(l => l.kind === def.kind);
+
+      for (const item of local) {
+        const existing = server.find(l => l.value === item.value);
+        if (existing) {
+          if ((existing.note || '') === item.note) continue;
+          // Lookup uchun PATCH yo'q: eskisini o'chirib, yangisini yozamiz
+          await request(`/refs/lookups/${existing.id}`, { method: 'DELETE' });
+        }
+        await request('/refs/lookups', {
+          method: 'POST',
+          body: JSON.stringify({ kind: def.kind, value: item.value, note: item.note || null }),
+        });
+      }
+      for (const row of server) {
+        if (local.some(o => o.value === row.value)) continue;
+        await request(`/refs/lookups/${row.id}`, { method: 'DELETE' });
+      }
+    }
+
+    // ---------- me'yoriy yo'qotish ----------
+    for (const item of (refs.normPotr || [])) {
+      const product = freshProducts.find(p => low(p.name) === low(item.nomenclature));
+      if (!product) { notes.push(`Me'yor uchun "${item.nomenclature}" topilmadi`); continue; }
+      const percent = Number(item.percent);
+      if (!Number.isFinite(percent)) continue;
+      await request('/refs/loss-norms', {
+        method: 'PUT',
+        body: JSON.stringify({
+          product_id: product.id, percent, depot_id: depotIdByName(item.base),
+        }),
+      });
+    }
+  }
+
+  /* Saqlash. Hujjatlar serverda yoziladi, spravochniklar ham serverga
+     yuboriladi. Qolgan qismlar (boshlang'ich qoldiqlar, rezervuar
+     kalibrovkasi, tashkilotlar) hali API da yo'q — ular oldingidek
+     brauzerda saqlanadi, shuning uchun hech bir ekran ishdan chiqmaydi. */
   const protoPersist = window.persist;
 
   window.persist = async function persist(part) {
     if (part === 'docs') return;                 // serverda allaqachon yozilgan
+
+    if (part === 'refs' && token() && !loading) {
+      // Bitta yozuvdagi xato qolganlarini to'xtatmasligi kerak, va eng
+      // muhimi — saqlanmagan yozuv ekranda "saqlangan"dek qolib ketmasin.
+      // Shuning uchun xato bo'lsa ham ro'yxatlar serverdan qayta o'qiladi.
+      try {
+        await syncRefs();
+      } catch (error) {
+        notes.push('Saqlashda xato: ' + error.message);
+      }
+      try {
+        await loadRefs();
+        applyRefsToDB();
+      } catch (error) {
+        notes.push("Serverdan o'qib bo'lmadi: " + error.message);
+      }
+      showNotes();
+      // Tashkilotlar va kalibrovka kabi API da yo'q qismlar uchun zaxira nusxa
+      if (typeof protoPersist === 'function') await protoPersist(part);
+      return;
+    }
+
     if (typeof protoPersist === 'function') return protoPersist(part);
   };
 
@@ -460,14 +954,14 @@
 
     try {
       const me = await window.apiLogin(u, p);
-      CURRENT_ROLE = me.role === 'admin' ? 'admin' : 'user';
+      // Rol serverdan keladi: prototipda operator "user" deb ataladi
+      CURRENT_ROLE = me.role === 'admin' ? 'admin'
+                   : me.role === 'guest' ? 'guest' : 'user';
       CURRENT_USER = CURRENT_ROLE === 'user'
         ? { username: me.login, fullName: me.full_name, assignedBase: '' }
         : null;
       await window.loadDB();
-      if (CURRENT_USER && DB.refs && DB.refs.bases && DB.refs.bases.length) {
-        CURRENT_USER.assignedBase = DB.refs.bases[0];
-      }
+      assignUserBase(me);
       enterApp();
     } catch (error) {
       if (err) {
@@ -485,6 +979,270 @@
 
   window.apiLogout = function apiLogout() { setToken(null); };
   window.protoAttemptLogin = protoAttemptLogin;   // zaxira: eski mahalliy kirish
+
+  /* ------------------------------------------ rezervuar -> mahsulot bog'lanishi
+     Bir rezervuarda bir vaqtda bitta mahsulot turadi. Shuning uchun rezervuar
+     tanlanganda nomenklatura o'sha mahsulotga o'rnatiladi va o'zgartirilmaydi.
+     Server ham shu qoidani tekshiradi, bu yerda esa operator xato tanlashidan
+     oldin to'xtatiladi.                                                      */
+
+  const protoReservoirChange = window.onDocReservoirChange;
+
+  window.onDocReservoirChange = function onDocReservoirChange(docType) {
+    if (typeof protoReservoirChange === 'function') protoReservoirChange(docType);
+
+    const nomEl = document.getElementById(`f_${docType}_nomenclature`);
+    const resSel = document.getElementById(`f_${docType}_reservoir`);
+    const baseSel = document.getElementById(`f_${docType}_base`);
+    const hintId = `nomlock_${docType}`;
+    document.getElementById(hintId)?.remove();
+    if (!nomEl || !resSel) return;
+
+    const base = baseSel ? baseSel.value : '';
+    const code = resSel.value;
+    if (!base || !code) return;
+
+    const tank = (DB.refs.reservoirs || []).find(r => r.name === code && r.base === base);
+    if (!tank || !tank.product) {
+      nomEl.readOnly = false;
+      return;
+    }
+
+    // Mahsulot aniq: tanlovni shu bittaga qisqartiramiz
+    if (nomEl.tagName === 'SELECT') {
+      nomEl.innerHTML =
+        `<option value="${tank.product}" selected>${tank.product}</option>`;
+    } else {
+      nomEl.readOnly = true;
+    }
+    nomEl.value = tank.product;
+    nomEl.disabled = false;      // qiymat saqlanishi uchun bloklamaymiz
+    nomEl.style.pointerEvents = 'none';
+    nomEl.style.opacity = '0.85';
+
+    const hint = document.createElement('div');
+    hint.id = hintId;
+    hint.style.cssText = 'margin-top:4px;font-size:11.5px;color:var(--text-dim);';
+    hint.textContent = `${code} rezervuarida "${tank.product}" bor — mahsulot o'zgartirilmaydi`;
+    nomEl.parentElement?.appendChild(hint);
+  };
+
+  /* ------------------------------------------------------ sessiyani tiklash
+     Sahifa yangilanganda qayta login so'ralmasligi uchun: token saqlanadi va
+     oxirgi faollikdan keyin IDLE_MINUTES davomida amal qiladi. Har so'rov
+     vaqtni yangilaydi, ya'ni ishlab turganda sessiya uzilmaydi. Muddat
+     o'tgach yoki "Chiqish" bosilganda token o'chiriladi.                    */
+
+  /** Foydalanuvchining bazasini serverdagi biriktiruvdan oladi.
+   *  Avval ro'yxatdagi birinchi baza olinardi — bu ekran bilan serverni
+   *  bir-biriga qarama-qarshi qo'yardi. */
+  function assignUserBase(me) {
+    if (!CURRENT_USER) return;
+    const own = REF.depots.find(d => d.id === me.depot_id)
+             || REF.depots.find(d => (me.depot_ids || []).includes(d.id));
+    CURRENT_USER.assignedBase = own ? own.name : '';
+    CURRENT_USER.bases = (me.depot_ids || [])
+      .map(id => (REF.depots.find(d => d.id === id) || {}).name)
+      .filter(Boolean);
+  }
+
+  async function restoreSession() {
+    if (!token() || !sessionAlive()) { setToken(null); return; }
+    try {
+      const me = (await request('/auth/me')).data;
+      CURRENT_ROLE = me.role === 'admin' ? 'admin'
+                   : me.role === 'guest' ? 'guest' : 'user';
+      CURRENT_USER = CURRENT_ROLE === 'user'
+        ? { username: me.login, fullName: me.full_name, assignedBase: '' }
+        : null;
+      await window.loadDB();
+      assignUserBase(me);
+      enterApp();
+    } catch (error) {
+      setToken(null);           // token eskirgan yoki server javob bermadi
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => { restoreSession(); });
+  } else {
+    restoreSession();
+  }
+
+
+  /* =======================================================================
+     Foydalanuvchilarni boshqarish ("Login sozlamalari" sahifasi)
+     -----------------------------------------------------------------------
+     Prototip foydalanuvchilarni brauzerda saqlardi va parollarni jadvalda
+     ochiq ko'rsatardi. Endi ular serverda: parol shifrlanadi va orqaga
+     o'girilmaydi, administrator faqat TIKLAY oladi.
+     ======================================================================= */
+
+  /** Serverdagi foydalanuvchilarni prototip kutayotgan ko'rinishga o'tkazadi. */
+  function applyUsersToAuth(rows) {
+    AUTH.users = rows.map(u => ({
+      id: String(u.id),
+      fullName: u.full_name,
+      username: u.login,
+      role: u.role,
+      bases: u.depots || [],
+      baseIds: u.depot_ids || [],
+      assignedBase: (u.depots || [])[0] || '',
+      isActive: u.is_active,
+      hasShiftPassword: u.has_shift_password,
+    }));
+  }
+
+  async function loadUsers() {
+    if (CURRENT_ROLE !== 'admin') return;
+    try {
+      const { data } = await request('/users?include_archived=true');
+      applyUsersToAuth(data);
+    } catch (error) { /* mehmon yoki operator uchun ro'yxat yopiq */ }
+  }
+
+  /** Tanlangan neftbaza nomlarini id ga o'giradi. */
+  function selectedBaseIds() {
+    const el = document.getElementById('user_new_bases');
+    if (!el) return [];
+    return Array.from(el.selectedOptions)
+      .map(o => (REF.depots.find(d => d.name === o.value) || {}).id)
+      .filter(Boolean);
+  }
+
+  window.saveUserAccount = async function saveUserAccount() {
+    const fullName = document.getElementById('user_new_fullName').value.trim();
+    const login = document.getElementById('user_new_username').value.trim();
+    const role = document.getElementById('user_new_role').value;
+    const depotIds = selectedBaseIds();
+    if (!fullName || !login) { toast("F.I.Sh va loginni to'ldiring", 'danger'); return; }
+
+    try {
+      if (USER_EDIT) {
+        await request(`/users/${USER_EDIT}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ full_name: fullName, login, role, depot_ids: depotIds }),
+        });
+        toast('Yangilandi');
+      } else {
+        const password = document.getElementById('user_new_password').value.trim();
+        const shiftPassword = document.getElementById('user_new_shiftPassword').value.trim();
+        const { data } = await request('/users', {
+          method: 'POST',
+          body: JSON.stringify({
+            full_name: fullName, login, role, depot_ids: depotIds,
+            depot_id: depotIds[0] || null,
+            password: password || null,
+            shift_password: shiftPassword || null,
+          }),
+        });
+        // Parollar faqat shu yerda bir marta ko'rsatiladi
+        showCredentials(data.full_name, data.login, data.password, data.shift_password);
+      }
+    } catch (error) { toast(error.message, 'danger'); return; }
+
+    USER_EDIT = null; USER_FORM_OPEN = false;
+    await loadUsers();
+    renderRoute();
+  };
+
+  window.confirmDeleteUser = function confirmDeleteUser(id) {
+    const u = (AUTH.users || []).find(x => x.id === String(id));
+    askConfirm(
+      `"${u ? u.fullName : id}" foydalanuvchisini arxivga olasizmi? `
+      + `U tizimga kira olmaydi, lekin uning nomi eski hujjatlarda qoladi.`,
+      async function () {
+        try {
+          await request(`/users/${id}`, {
+            method: 'PATCH', body: JSON.stringify({ is_active: false }),
+          });
+          toast('Arxivga olindi', 'danger');
+        } catch (error) { toast(error.message, 'danger'); return; }
+        await loadUsers();
+        renderRoute();
+      });
+  };
+
+  window.resetUserPassword = async function resetUserPassword(id) {
+    const u = (AUTH.users || []).find(x => x.id === String(id));
+    const typed = prompt(
+      `"${u ? u.fullName : id}" uchun yangi parol (kamida 8 belgi).\n`
+      + `Bo'sh qoldirsangiz tizim o'zi yaratadi:`, '');
+    if (typed === null) return;
+    try {
+      const { data } = await request(`/users/${id}/password`, {
+        method: 'POST', body: JSON.stringify({ password: typed.trim() || null }),
+      });
+      showCredentials(u ? u.fullName : data.login, data.login, data.password, null);
+    } catch (error) { toast(error.message, 'danger'); }
+  };
+
+  window.resetUserShiftPassword = async function resetUserShiftPassword(id) {
+    const u = (AUTH.users || []).find(x => x.id === String(id));
+    const typed = prompt(
+      `"${u ? u.fullName : id}" uchun yangi smena paroli (5 raqam).\n`
+      + `Bo'sh qoldirsangiz tizim o'zi yaratadi:`, '');
+    if (typed === null) return;
+    try {
+      const { data } = await request(`/users/${id}/shift-password`, {
+        method: 'POST', body: JSON.stringify({ shift_password: typed.trim() || null }),
+      });
+      showCredentials(u ? u.fullName : data.login, data.login, null, data.shift_password);
+    } catch (error) { toast(error.message, 'danger'); }
+  };
+
+  /** Yangi parolni bir marta ko'rsatadigan oyna. */
+  function showCredentials(name, login, password, shiftPassword) {
+    const old = document.getElementById('cred_box');
+    if (old) old.remove();
+    const box = document.createElement('div');
+    box.id = 'cred_box';
+    box.style.cssText =
+      'position:fixed;inset:0;z-index:900;display:flex;align-items:center;'
+      + 'justify-content:center;background:rgba(0,0,0,.55);';
+    box.innerHTML = `
+      <div style="background:var(--panel);border:1px solid var(--border);border-radius:12px;
+                  padding:22px 24px;max-width:440px;width:92%;box-shadow:0 20px 50px -12px rgba(0,0,0,.6);">
+        <h2 style="margin:0 0 6px;font-size:16px;">${name} — kirish ma'lumotlari</h2>
+        <p style="margin:0 0 14px;font-size:12.5px;color:var(--text-dim);line-height:1.5;">
+          Bu ma'lumot faqat hozir ko'rsatiladi. Yozib oling va foydalanuvchiga yetkazing —
+          keyin uni ko'rish imkoni bo'lmaydi, faqat qaytadan tiklash mumkin.
+        </p>
+        <div style="font-family:ui-monospace,monospace;font-size:14px;line-height:2;">
+          <div>Login: <b>${login}</b></div>
+          ${password ? `<div>Parol: <b>${password}</b></div>` : ''}
+          ${shiftPassword ? `<div>Smena paroli: <b>${shiftPassword}</b></div>` : ''}
+        </div>
+        <div style="margin-top:18px;text-align:right;">
+          <button class="btn primary" onclick="document.getElementById('cred_box').remove()">Yozib oldim</button>
+        </div>
+      </div>`;
+    document.body.appendChild(box);
+  }
+
+
+  /** O'z parolini o'zgartirish — eski parolni kiritish sharti bilan. */
+  window.changeOwnPassword = async function changeOwnPassword() {
+    const oldPw = document.getElementById('own_old_password').value;
+    const newPw = document.getElementById('own_new_password').value;
+    const again = document.getElementById('own_new_password2').value;
+    if (!oldPw || !newPw) { toast("Ikkala parolni ham kiriting", 'danger'); return; }
+    if (newPw !== again) { toast("Yangi parollar bir xil emas", 'danger'); return; }
+    if (newPw.length < 8) { toast("Yangi parol kamida 8 belgidan iborat bo'lsin", 'danger'); return; }
+    try {
+      await request('/users/change-password', {
+        method: 'POST',
+        body: JSON.stringify({ old_password: oldPw, new_password: newPw }),
+      });
+      toast("Parol o'zgartirildi");
+      ['own_old_password', 'own_new_password', 'own_new_password2']
+        .forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+    } catch (error) { toast(error.message, 'danger'); }
+  };
+
+  window.loadUsers = loadUsers;
+
+  window.__syncRefsDebug = syncRefs;   // sinov uchun
   window.apiToken = token;
   window.apiRequest = request;
   window.API_REF = REF;

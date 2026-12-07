@@ -7,7 +7,7 @@ bazaning o'zida turibdi, ularni bu yerda takrorlash shart emas.
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import ForeignKey, Identity, Numeric, SmallInteger, func
+from sqlalchemy import DateTime, ForeignKey, Identity, Numeric, SmallInteger, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -51,6 +51,9 @@ class Product(Base):
     code_1c: Mapped[str]
     name: Mapped[str]
     density: Mapped[Decimal] = mapped_column(Numeric(9, 4))        # kg/l
+    # Neftbazaga biriktirilgan nomenklatura; bo'sh bo'lsa barcha bazalarda
+    depot_id: Mapped[int | None] = mapped_column(ForeignKey("depots.id"))
+    is_active: Mapped[bool] = mapped_column(server_default="true")
 
 
 class Counterparty(Base):
@@ -61,6 +64,7 @@ class Counterparty(Base):
     name: Mapped[str]
     inn: Mapped[str | None]
     kind: Mapped[str]                                 # supplier | customer | carrier | mixed
+    is_active: Mapped[bool] = mapped_column(server_default="true")
 
 
 class Tank(Base):
@@ -71,7 +75,18 @@ class Tank(Base):
     product_id: Mapped[int | None] = mapped_column(ForeignKey("products.id"))
     code: Mapped[str]
     capacity_l: Mapped[Decimal] = mapped_column(Numeric(14, 3))
+    kind: Mapped[str | None]                                      # RVS / RGS
     status: Mapped[str]
+    # Oxirgi qo'lda o'lchov natijasi. Qoldiq shu qiymatdan boshlab,
+    # measured_at dan keyingi harakatlar qo'shilib hisoblanadi.
+    measured_level_cm: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
+    measured_volume_l: Mapped[Decimal | None] = mapped_column(Numeric(14, 3))
+    measured_net_l: Mapped[Decimal | None] = mapped_column(Numeric(14, 3))
+    measured_net_kg: Mapped[Decimal | None] = mapped_column(Numeric(14, 3))
+    measured_density: Mapped[Decimal | None] = mapped_column(Numeric(9, 4))
+    capacity_label: Mapped[str | None]
+    # Vaqt mintaqasi bilan: qoldiq hisobida ledger vaqti bilan solishtiriladi
+    measured_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class TankCalibration(Base):
@@ -91,8 +106,9 @@ class Shift(Base):
     depot_id: Mapped[int] = mapped_column(ForeignKey("depots.id"))
     opened_by: Mapped[int]
     closed_by: Mapped[int | None]
-    opened_at: Mapped[datetime] = mapped_column(server_default=func.now())
-    closed_at: Mapped[datetime | None]
+    opened_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now())
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[str]
 
 
@@ -174,8 +190,10 @@ class LookupValue(Base):
     __tablename__ = "lookup_values"
 
     id: Mapped[int] = mapped_column(Identity(always=True), primary_key=True)
-    kind: Mapped[str]          # auto | trailer | driver | place | region | installation
+    kind: Mapped[str]          # auto | trailer | driver | place | region | installation | organization
     value: Mapped[str]
+    # Qo'shimcha izoh: avtomobil/pritsep uchun tashkilot, tashkilot uchun STIR
+    note: Mapped[str | None]
     is_active: Mapped[bool] = mapped_column(server_default="true")
 
 
@@ -190,7 +208,8 @@ class Measurement(Base):
     level_mm: Mapped[int]
     temperature_c: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
     density: Mapped[Decimal | None] = mapped_column(Numeric(9, 4))   # kg/l
-    measured_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    measured_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now())
 
 
 class MovementLedger(Base):
@@ -204,7 +223,8 @@ class MovementLedger(Base):
     volume_l: Mapped[Decimal] = mapped_column(Numeric(14, 3))
     mass_kg: Mapped[Decimal] = mapped_column(Numeric(14, 3))
     balance_after_kg: Mapped[Decimal] = mapped_column(Numeric(14, 3))
-    posted_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    posted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now())
 
 
 class DiscrepancyApproval(Base):
@@ -216,7 +236,8 @@ class DiscrepancyApproval(Base):
     decision: Mapped[str]                   # approved / rejected
     reason: Mapped[str]
     decided_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
-    decided_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    decided_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now())
 
 
 class AuditLog(Base):
@@ -229,4 +250,5 @@ class AuditLog(Base):
     action: Mapped[str]
     reason: Mapped[str | None]
     changes: Mapped[dict | None] = mapped_column(JSONB)
-    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now())
