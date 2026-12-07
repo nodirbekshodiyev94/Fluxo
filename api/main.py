@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, create_model
 from pydantic.fields import FieldInfo
-from sqlalchemy import func, select, text
+from sqlalchemy import case, func, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -29,7 +29,7 @@ from models import (
     Measurement, MovementLedger, Product, Role, Shift, Tank, User,
 )
 from refs import router as refs_router
-from shifts import router as shifts_router
+from shifts import router as shifts_router, shift_writable
 from users import router as users_router
 
 app = FastAPI(title="NeftBaza Pro API")
@@ -295,6 +295,10 @@ async def post_document(document_id: int, session: AsyncSession = Depends(get_se
             )
             if doc is None:
                 raise HTTPException(404, f"{document_id} raqamli hujjat topilmadi")
+            # Operator faqat o'z bazalaridagi hujjatni provodka qiladi
+            scope = depot_scope(user)
+            if scope is not None and doc.depot_id not in scope:
+                raise HTTPException(403, "Bu hujjat boshqa neftbazaga tegishli")
             if doc.status == PENDING_APPROVAL:
                 raise HTTPException(
                     409, f"{doc.number} hujjati administrator tasdig'ini kutmoqda. "
@@ -328,6 +332,14 @@ async def post_document(document_id: int, session: AsyncSession = Depends(get_se
                 # Holat o'zgarishi saqlanadi.
                 doc.status = PENDING_APPROVAL
                 needs_approval = True
+                # Sabablar saqlanadi: administrator qaror qilishda nima uchun
+                # hujjat to'xtatilganini ko'rishi kerak (jurnalda approval_reasons).
+                session.add(AuditLog(
+                    user_id=user.id, entity="documents", entity_id=doc.id,
+                    action=SENT_FOR_APPROVAL,
+                    reason="; ".join(reasons)[:500],
+                    changes={"reasons": reasons, "warnings": warnings},
+                ))
             else:
                 posted = await write_ledger(session, doc, lines)
     except DBAPIError as error:
@@ -378,6 +390,10 @@ class DocumentIn(BaseModel):
     doc_date: date | None = None
     number: str | None = Field(default=None, max_length=50,
                                description="Bo'sh bo'lsa — avtomatik hosil qilinadi")
+    shift_id: int | None = Field(
+        default=None,
+        description="Bo'sh bo'lsa — bazaning ochiq smenasi. Administrator ochib bergan "
+                    "yopiq smenaga unutilgan hujjatni kiritish uchun ko'rsatiladi")
 
     # Sarlavha maydonlari (operatsiyaga qarab ishlatiladi)
     ref_number: str | None = Field(default=None, max_length=50)
@@ -457,6 +473,41 @@ class DocumentOut(BaseModel):
 THREE_PLACES = Decimal("0.001")
 
 
+#: Hujjat smenasining holati interfeys uchun:
+#:   open     — smena ochiq
+#:   unlocked — smena yopilgan, lekin administrator vaqtincha ochib bergan
+#:   closed   — smena yopilgan, hujjat qulflangan
+SHIFT_STATE = case(
+    (Shift.status == "open", "open"),
+    (shift_writable(), "unlocked"),
+    else_="closed",
+)
+
+
+async def writable_shift(session: AsyncSession, shift_id: int, tank: Tank) -> Shift:
+    """Hujjat ko'rsatilgan smenaga yozilishi mumkinligini tekshiradi.
+
+    Bu yo'l administrator ochib bergan yopiq smenaga unutilgan hujjatni
+    kiritish uchun. Smena rezervuar turgan bazaga tegishli bo'lishi va
+    hozir yozishga ochiq bo'lishi kerak.
+    """
+    row = (await session.execute(
+        select(Shift, shift_writable().label("writable")).where(Shift.id == shift_id)
+    )).first()
+    if row is None:
+        raise HTTPException(404, f"{shift_id}-smena topilmadi")
+    shift = row.Shift
+    if shift.depot_id != tank.depot_id:
+        raise HTTPException(
+            422, f"{shift.id}-smena boshqa bazaga tegishli, {tank.code} rezervuari esa "
+                 f"o'z bazasining smenasiga yoziladi")
+    if not row.writable:
+        raise HTTPException(
+            409, f"{shift.id}-smena yopilgan va ruxsat muddati tugagan. "
+                 f"Administrator smenani qayta ochib berishi kerak")
+    return shift
+
+
 async def next_document_number(session: AsyncSession, operation: str,
                               depot_id: int, doc_date: date) -> str:
     """Kunlik tartib raqam bilan hujjat raqamini hosil qiladi: KR-AV-261202-001."""
@@ -520,7 +571,8 @@ async def create_document(data: DocumentIn, session: AsyncSession = Depends(get_
     payload = data.model_dump(exclude_none=True)
 
     # Operatsiyaga tegishli bo'lmagan maydonlar yuborilmasin
-    permitted = allowed_fields(data.operation) | {"operation", "tank_id", "product_id", "number"}
+    permitted = allowed_fields(data.operation) | {"operation", "tank_id", "product_id",
+                                                  "number", "shift_id"}
     extra = set(payload) - permitted
     if extra:
         raise HTTPException(
@@ -566,8 +618,11 @@ async def create_document(data: DocumentIn, session: AsyncSession = Depends(get_
                 if exists is None:
                     raise HTTPException(404, f"{data.counterparty_id} raqamli kontragent topilmadi")
 
-            shift = await session.scalar(
-                select(Shift).where(Shift.depot_id == tank.depot_id, Shift.status == "open"))
+            if data.shift_id is not None:
+                shift = await writable_shift(session, data.shift_id, tank)
+            else:
+                shift = await session.scalar(
+                    select(Shift).where(Shift.depot_id == tank.depot_id, Shift.status == "open"))
             if shift is None:
                 # Qaysi baza ekanini aytamiz: foydalanuvchi bir nechta baza bilan
                 # ishlayotgan bo'lsa, boshqa bazada smena ochiq bo'lishi mumkin.
@@ -658,7 +713,7 @@ async def create_document(data: DocumentIn, session: AsyncSession = Depends(get_
 # shuning uchun model DocumentIn dan hosil qilinadi: yangi maydon qo'shilganda
 # faqat DocumentIn o'zgaradi, bu yer o'z-o'zidan yangilanadi.
 # Operatsiya va raqam o'zgarmaydi — ular hujjat raqamiga kirgan.
-_PATCH_SKIP = {"operation", "number"}
+_PATCH_SKIP = {"operation", "number", "shift_id"}
 DocumentPatchIn = create_model(                          # type: ignore[call-overload]
     "DocumentPatchIn",
     __config__=ConfigDict(extra="forbid"),
@@ -721,8 +776,10 @@ async def update_document(document_id: int, data: DocumentPatchIn,   # type: ign
             # Smena yopilgach hujjat qulflanadi. Administrator bu qulfni ocha oladi:
             # ma'lumotda kamchilik topilsa tuzatish kerak bo'ladi va bu amal
             # audit jurnaliga yoziladi.
-            shift = await session.scalar(select(Shift).where(Shift.id == doc.shift_id))
-            if shift is not None and shift.status != "open" and user.role != "admin":
+            # Administrator vaqtincha ochib bergan smena ham tahrirlanadi.
+            writable = await session.scalar(
+                select(shift_writable()).select_from(Shift).where(Shift.id == doc.shift_id))
+            if not writable and user.role != "admin":
                 raise HTTPException(
                     409, f"{doc.number} hujjatining smenasi yopilgan — hujjat qulflangan. "
                          f"O'zgartirish uchun administratorga murojaat qiling")
@@ -980,6 +1037,8 @@ class DocumentDetailOut(BaseModel):
     #: yangi maydon qo'shilganda bu yer o'z-o'zidan ishlaydi.
     fields: dict[str, object]
     lines: list[LineOut]
+    #: Hujjat nima uchun administrator tasdig'iga yuborilgan (faqat pending_approval)
+    approval_reasons: list[str] = []
 
 
 @app.get("/documents", response_model=list[DocumentRowOut])
@@ -1048,8 +1107,35 @@ async def list_documents(
             for r in rows]
 
 
+#: Audit jurnalidagi amal: hujjat shubhali deb topilib tasdiqqa yuborildi
+SENT_FOR_APPROVAL = "sent_for_approval"
+
+
+async def load_approval_reasons(session: AsyncSession,
+                                document_ids: list[int]) -> dict[int, list[str]]:
+    """Tasdiq kutayotgan hujjatlarning shubha sabablari (oxirgi yuborilish bo'yicha).
+
+    Sabablar audit jurnalida saqlanadi — alohida ustun kerak emas va tarix
+    yo'qolmaydi: hujjat tahrirlanib qayta yuborilsa, eng oxirgisi olinadi.
+    """
+    if not document_ids:
+        return {}
+    rows = (await session.execute(
+        select(AuditLog.entity_id, AuditLog.changes)
+        .where(AuditLog.entity == "documents",
+               AuditLog.action == SENT_FOR_APPROVAL,
+               AuditLog.entity_id.in_(document_ids))
+        .order_by(AuditLog.id)
+    )).all()
+    result: dict[int, list[str]] = {}
+    for entity_id, changes in rows:
+        result[entity_id] = list((changes or {}).get("reasons") or [])
+    return result
+
+
 def build_detail(doc, line_rows, author: str, shift_status: str,
-                 user: CurrentUser) -> DocumentDetailOut:
+                 user: CurrentUser,
+                 approval_reasons: list[str] | None = None) -> DocumentDetailOut:
     """Hujjat va uning qatorlaridan to'liq ko'rinish yig'adi.
 
     Bitta hujjat uchun ham, jurnal uchun ham shu funksiya ishlatiladi —
@@ -1093,9 +1179,10 @@ def build_detail(doc, line_rows, author: str, shift_status: str,
         shift_status=shift_status, ttn_number=doc.ttn_number, created_by=author,
         # Administrator yopilgan smenadagi hujjatni ham tahrirlay oladi
         editable=(doc.status in EDITABLE_STATUSES
-                  and (shift_status == "open" or user.role == "admin")),
+                  and (shift_status in ("open", "unlocked") or user.role == "admin")),
         fields={k: v for k, v in values.items() if v is not None},
         lines=lines,
+        approval_reasons=approval_reasons or [],
     )
 
 
@@ -1110,17 +1197,26 @@ async def documents_journal(
     Interfeys jurnalni ko'rsatish uchun har bir hujjatni alohida so'rashi
     kerak emas — bu yuzlab so'rovni ikkitaga qisqartiradi.
     """
-    stmt = (
-        select(Document, Shift.status.label("shift_status"), User.full_name.label("author"))
+    base = (
+        select(Document, SHIFT_STATE.label("shift_status"), User.full_name.label("author"))
         .join(Shift, Shift.id == Document.shift_id)
         .join(User, User.id == Document.created_by)
-        .order_by(Document.doc_date.desc(), Document.id.desc())
-        .limit(limit)
     )
     scope = depot_scope(user)
     if scope is not None:
-        stmt = stmt.where(Document.depot_id.in_(scope))
-    rows = (await session.execute(stmt)).all()
+        base = base.where(Document.depot_id.in_(scope))
+    recent = (await session.execute(
+        base.order_by(Document.doc_date.desc(), Document.id.desc()).limit(limit))).all()
+    # Tugallanmagan hujjatlar limitdan qat'i nazar har doim keladi: ular
+    # smena yopilishini to'sadi va eski bo'lsa ham ko'rinib turishi kerak.
+    unfinished = (await session.execute(
+        base.where(Document.status.in_(EDITABLE_STATUSES)))).all()
+    seen: set[int] = set()
+    rows = []
+    for r in [*recent, *unfinished]:
+        if r.Document.id not in seen:
+            seen.add(r.Document.id)
+            rows.append(r)
     if not rows:
         return []
 
@@ -1136,8 +1232,10 @@ async def documents_journal(
     for line_row in line_rows:
         by_document.setdefault(line_row.DocumentLine.document_id, []).append(line_row)
 
+    reasons = await load_approval_reasons(
+        session, [r.Document.id for r in rows if r.Document.status == PENDING_APPROVAL])
     return [build_detail(r.Document, by_document.get(r.Document.id, []),
-                         r.author, r.shift_status, user)
+                         r.author, r.shift_status, user, reasons.get(r.Document.id))
             for r in rows]
 
 
@@ -1147,7 +1245,7 @@ async def get_document(document_id: int,
                        user: CurrentUser = Depends(get_current_user)):
     """Bitta hujjat va uning qatorlari (rezervuar, hajm, massa, tafovut)."""
     row = (await session.execute(
-        select(Document, Shift.status.label("shift_status"), User.full_name.label("author"))
+        select(Document, SHIFT_STATE.label("shift_status"), User.full_name.label("author"))
         .join(Shift, Shift.id == Document.shift_id)
         .join(User, User.id == Document.created_by)
         .where(Document.id == document_id)
@@ -1167,7 +1265,10 @@ async def get_document(document_id: int,
         .order_by(DocumentLine.id)
     )).all()
 
-    return build_detail(doc, line_rows, row.author, row.shift_status, user)
+    reasons = await load_approval_reasons(
+        session, [doc.id] if doc.status == PENDING_APPROVAL else [])
+    return build_detail(doc, line_rows, row.author, row.shift_status, user,
+                        reasons.get(doc.id))
 
 
 # ---------------------------------------------------------------------------

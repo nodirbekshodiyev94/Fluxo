@@ -252,7 +252,11 @@
     const line = (detail.lines && detail.lines[0]) || {};
     const fields = detail.fields || {};
     const obj = {
-      id: detail.document_id,
+      // id matn bo'lishi shart: prototip jurnali uni tugmaga matn qilib
+      // yozadi (onclick="deleteDoc('prihodAvto','15')") va keyin `===` bilan
+      // qidiradi. Raqam bo'lsa '15' === 15 yolg'on chiqib, o'chirish va
+      // tahrirlash hech narsa qilmasdi.
+      id: String(detail.document_id),
       serverId: detail.document_id,
       docNumber: detail.number,
       status: detail.status,
@@ -260,6 +264,8 @@
       createdBy: detail.created_by,
       shiftId: detail.shift_id,
       editable: detail.editable,
+      approvalReasons: detail.approval_reasons || [],
+      cargoApi: (detail.fields || {}).cargo_status || null,
     };
 
     Object.entries(map).forEach(([protoKey, apiKey]) => {
@@ -436,26 +442,46 @@
     const docs = typeof defaultDocs === 'function' ? defaultDocs() : {};
     Object.keys(OPERATION_BY_TYPE).forEach(k => { docs[k] = []; });
     details.forEach(detail => {
-      if (!detail) return;
+      // Bekor qilingan hujjat serverda tarix uchun qoladi, lekin prototip
+      // uchun u "o'chirilgan": jurnalda, qoldiqda va hisobotlarda ko'rinmaydi.
+      if (!detail || detail.status === 'cancelled') return;
       const mapped = fromApiDocument(detail);
       if (mapped) docs[mapped.docType].push(mapped.obj);
     });
     DB.docs = docs;
   }
 
+  /* Smenalar serverdan keladi. Prototip smenani o'z raqami (number), oyi
+     (monthKey) va mas'ul shaxsi (personName) bilan ko'rsatadi — ular shu
+     yerda server maydonlaridan yasaladi. Smena raqami = serverdagi id,
+     shuning uchun bazalar orasida takrorlanmaydi. */
   async function loadShifts() {
     try {
-      const { data } = await request('/shifts');
-      DB.shifts = data.map(s => ({
-        id: s.shift_id,
-        no: s.shift_id,
-        status: s.status,
-        openedAt: Date.parse(s.opened_at) || null,
-        closedAt: s.closed_at ? Date.parse(s.closed_at) : null,
-        openedBy: s.opened_by,
-        closedBy: s.closed_by,
-        locked: s.status !== 'open',
-      }));
+      const { data } = await request('/shifts?limit=100');
+      DB.shifts = data.map(s => {
+        const openedAt = Date.parse(s.opened_at) || null;
+        const until = s.unlocked_until ? Date.parse(s.unlocked_until) : 0;
+        return {
+          id: s.shift_id,
+          no: s.shift_id,
+          number: s.shift_id,
+          monthKey: openedAt ? new Date(openedAt).toISOString().slice(0, 7) : '',
+          // Bir nechta baza bo'lgani uchun mas'ul shaxs yonida baza ham ko'rinadi
+          personName: s.depot_name ? `${s.opened_by} · ${s.depot_name}` : s.opened_by,
+          depotId: s.depot_id,
+          base: s.depot_name,
+          openedById: s.opened_by_id,
+          status: s.status,
+          openedAt,
+          closedAt: s.closed_at ? Date.parse(s.closed_at) : null,
+          openedBy: s.opened_by,
+          closedBy: s.closed_by,
+          unlocked: !!until,
+          unlockedUntil: until,
+          unlockedBy: s.unlocked_by,
+          locked: s.status !== 'open',
+        };
+      });
     } catch (e) { DB.shifts = []; }
   }
 
@@ -485,6 +511,7 @@
     await loadRefs();
     applyRefsToDB();                             // server ro'yxatlari ustiga qo'yiladi
     await Promise.all([loadDocuments(), loadShifts(), loadUsers()]);
+    syncWorkBase();
     DB.opening = DB.opening || {};
     if (typeof rebuildLedger === 'function') rebuildLedger();
     DB.ready = true;
@@ -900,6 +927,8 @@
         toast('Hujjat yangilandi');
       } else {
         body.operation = OPERATION_BY_TYPE[docType];
+        const reopened = reopenedShiftForNewDoc();
+        if (reopened) body.shift_id = reopened;
         const { data } = await request('/documents', {
           method: 'POST', body: JSON.stringify(body),
         });
@@ -914,8 +943,17 @@
   };
 
   window.deleteDoc = async function deleteDoc(docType, id) {
-    const rec = DB.docs[docType].find(d => d.id === id);
-    if (!rec) return;
+    const rec = DB.docs[docType].find(d => d.id === String(id));
+    if (!rec) { toast('Hujjat topilmadi — sahifani yangilang', 'danger'); return; }
+    if (rec.status === 'posted') {
+      toast("Provodka qilingan hujjat o'chirilmaydi — u qoldiqqa yozilgan. "
+            + "Xato bo'lsa, administratorga murojaat qiling", 'danger');
+      return;
+    }
+    if (rec.status === 'pending_approval') {
+      toast("Hujjat administrator tasdig'ini kutmoqda — uni administrator rad etadi", 'danger');
+      return;
+    }
     const reason = prompt('Bekor qilish sababi (kamida 5 belgi):');
     if (reason === null) return;
     if (reason.trim().length < 5) { toast('Sabab juda qisqa', 'danger'); return; }
@@ -1027,6 +1065,370 @@
     nomEl.parentElement?.appendChild(hint);
   };
 
+  /* =======================================================================
+     Smena moduli
+     -----------------------------------------------------------------------
+     Prototip smenani brauzer xotirasida saqlardi: bitta umumiy smena,
+     bazasiz, shaxsiy parol brauzerda tekshirilardi. Endi hammasi serverda:
+
+       * smena bazaga bog'langan — operator ochishda bazani tanlaydi;
+       * shaxsiy parol serverda tekshiriladi;
+       * operatorda bir vaqtda bitta ochiq smena bo'ladi (server qoidasi);
+       * administratorning vaqtincha ochib berishi serverda saqlanadi va
+         muddati tugagach o'z-o'zidan qulflanadi.
+
+     Prototip funksiyalarining nomi va chaqirilish tartibi o'zgarmaydi —
+     faqat ichi serverga ulanadi, shuning uchun index.html ga tegilmaydi.
+     ======================================================================= */
+
+  //: /auth/me javobi: id, rol va bazalar. Smenaning "o'zimniki"ligini aniqlash uchun.
+  let ME = null;
+
+  function depotNameById(id) {
+    return (REF.depots.find(d => d.id === id) || {}).name || '';
+  }
+
+  /** Operatorning ishchi bazasi: ochiq smenasi bo'lsa — o'sha baza,
+   *  bo'lmasa asosiy baza. Boshqaruv paneli rezervuarlarni shu baza
+   *  bo'yicha ko'rsatadi: B bazada smena ochgan operator B ni ko'radi. */
+  function syncWorkBase() {
+    if (!CURRENT_USER) return;
+    const shift = window.getOpenShift();
+    CURRENT_USER.assignedBase = (shift && shift.base) || CURRENT_USER.primaryBase || '';
+  }
+
+  /** Hozirgi foydalanuvchining ochiq smenasi.
+   *
+   *  Avval bu "istalgan ochiq smena" edi — bazalar ko'p bo'lganda boshqa
+   *  bazadagi begona smena "faol" ko'rinib qolardi. Endi faqat o'zi ochgan
+   *  smena: smena shaxsiy javobgarlik, boshqa operatorning smenasida
+   *  ishlash uchun u avval yopishi kerak.
+   *  Administrator navbatchi emas — unga eng so'nggi ochiq smena
+   *  kuzatuv uchun ko'rsatiladi. */
+  window.getOpenShift = function getOpenShift() {
+    const open = (DB.shifts || []).filter(s => s.closedAt === null);
+    const myId = ME && ME.id;
+    const own = open.find(s => s.openedById === myId);
+    if (own) return own;
+    if (CURRENT_ROLE === 'admin') return open[0] || null;
+    return null;
+  };
+
+  /** Hujjat qaysi smenaga yoziladi.
+   *  Operator administrator ochib bergan smenaga "kirgan" bo'lsa — o'sha
+   *  smena (u aynan shuni tanladi). Aks holda o'zining ochiq smenasi.
+   *  Prototipda ochiq smena doim ustun edi va "kirish" tugmasi ochiq smena
+   *  bor paytda ishlamasdi. */
+  window.effectiveShiftId = function effectiveShiftId() {
+    if (REOPENED_SHIFT_ID) {
+      const s = (DB.shifts || []).find(x => x.id === REOPENED_SHIFT_ID);
+      if (s && isShiftUnlocked(s)) return s.id;
+    }
+    const open = window.getOpenShift();
+    return open ? open.id : null;
+  };
+
+  /** Smena ochish: baza + shaxsiy parol serverda tekshiriladi.
+   *  F.I.Sh maydoni ko'rsatish uchun qoladi — smena kirgan foydalanuvchi
+   *  nomidan ochiladi, boshqa ism yozib bo'lmaydi. */
+  window.openShift = async function openShift(fullName, shiftPassword) {
+    const sel = document.getElementById('shift_depot');
+    const depotId = sel && sel.value ? Number(sel.value) : null;
+    if (sel && !depotId) { toast('Neftbazani tanlang', 'danger'); return false; }
+    if (!/^\d{5}$/.test(String(shiftPassword || ''))) {
+      toast("Shaxsiy parol 5 ta raqamdan iborat", 'danger');
+      return false;
+    }
+    try {
+      const { data } = await request('/shifts/open', {
+        method: 'POST',
+        body: JSON.stringify({ depot_id: depotId, shift_password: shiftPassword }),
+      });
+      REOPENED_SHIFT_ID = null;
+      await loadShifts();
+      syncWorkBase();
+      toast(`${data.shift_id}-Smena ochildi — ${data.depot_name}`);
+      return true;
+    } catch (error) {
+      toast(error.message, 'danger');
+      return false;
+    }
+  };
+
+  window.closeCurrentShift = async function closeCurrentShift() {
+    const shift = window.getOpenShift();
+    if (!shift) return;
+    try {
+      await request(`/shifts/close?depot_id=${shift.depotId}`, {
+        method: 'POST', body: JSON.stringify({}),
+      });
+      toast(`${shift.number}-Smena yopildi`);
+    } catch (error) {
+      toast(error.message, 'danger');    // masalan, tugallanmagan hujjat qolgan
+    }
+    await window.loadDB();               // hujjatlar qulflangani ham ko'rinsin
+    syncWorkBase();
+  };
+
+  /** Tasdiq oynasi prototipda "Ha, o'chirish" deb chiqardi — smena
+   *  o'chirilmaydi, yopiladi. */
+  window.confirmCloseShift = function confirmCloseShift() {
+    askConfirm("Smenani yopmoqchimisiz? Yopilgandan so'ng ma'lumotlar admin ruxsatisiz o'zgartirilmaydi.",
+      async function () { await window.closeCurrentShift(); renderRoute(); },
+      'Ha, yopish');
+  };
+
+  /** Administrator: yopilgan smenani belgilangan daqiqaga ochib berish. */
+  window.unlockShiftFor = async function unlockShiftFor(id, minutes) {
+    const shiftId = Number(id);
+    const mins = Math.max(1, Math.round(Number(minutes) || 60));
+    try {
+      await request(`/shifts/${shiftId}/unlock`, {
+        method: 'POST', body: JSON.stringify({ minutes: mins }),
+      });
+      toast(`${shiftId}-Smena ${mins} daqiqaga tahrirlashga ochildi`);
+    } catch (error) { toast(error.message, 'danger'); }
+    await loadShifts();
+    renderRoute();
+  };
+
+  /** Administrator: ochib berilgan smenani muddatidan oldin qulflash. */
+  window.toggleShiftLock = async function toggleShiftLock(id) {
+    const shiftId = Number(id);
+    try {
+      const { data } = await request(`/shifts/${shiftId}/lock`, {
+        method: 'POST', body: JSON.stringify({}),
+      });
+      toast(data.documents_unfinished
+        ? `Smena qulflandi. Unda ${data.documents_unfinished} ta tugallanmagan hujjat qoldi`
+        : 'Smena qulflandi');
+    } catch (error) { toast(error.message, 'danger'); }
+    await loadShifts();
+    renderRoute();
+  };
+
+  /** Ochib berilgan smenaga "kirish". Tanlovdan id matn bo'lib keladi —
+   *  serverdagi id esa son, shuning uchun songa o'giriladi. */
+  window.enterReopenedShift = function enterReopenedShift(id) {
+    const shiftId = Number(id);
+    const s = (DB.shifts || []).find(x => x.id === shiftId);
+    if (!s || !isShiftUnlocked(s)) {
+      toast('Bu smenaga kirish muddati tugagan', 'danger');
+      renderRoute();
+      return;
+    }
+    REOPENED_SHIFT_ID = shiftId;
+    toast(`${s.number}-Smenaga kirdingiz (${s.base}) — unutilgan hujjatni kiritishingiz mumkin`);
+    renderRoute();
+  };
+
+  /** Smena ochish formasiga "Neftbaza" tanlovi qo'shiladi.
+   *  Prototip formasi F.I.Sh va paroldan iborat; tanlov shu ikkisi oldiga
+   *  qo'yiladi. Operatorning bazalari serverdagi biriktiruvdan olinadi. */
+  const protoRenderShiftWidget = window.renderShiftWidget;
+
+  window.renderShiftWidget = function renderShiftWidget() {
+    const html = protoRenderShiftWidget();
+    const anchor = '<div class="field"><label>F.I.Sh</label>';
+    if (!html.includes(anchor) || !ME) return html;
+
+    const ids = (ME.depot_ids && ME.depot_ids.length)
+      ? ME.depot_ids : (ME.depot_id ? [ME.depot_id] : []);
+    const preferred = REF.depots.find(d => d.name === (CURRENT_USER && CURRENT_USER.assignedBase));
+    const options = ids
+      .map(id => ({ id, name: depotNameById(id) }))
+      .filter(d => d.name)
+      .map(d => `<option value="${d.id}" ${preferred && preferred.id === d.id ? 'selected' : ''}>`
+              + `${esc(d.name)}</option>`)
+      .join('');
+    const field = `<div class="field"><label>Neftbaza</label>`
+      + `<select id="shift_depot">${options || '<option value="">— biriktirilmagan —</option>'}</select></div>`;
+    // F.I.Sh faqat ko'rsatiladi: smena kirgan foydalanuvchi nomidan ochiladi
+    return html.replace(anchor, field + anchor)
+               .replace('id="shift_fullname"', 'id="shift_fullname" readonly');
+  };
+
+  /** Ochib berilgan smenaga hujjat yozilganda server qaysi smena ekanini
+   *  bilishi kerak — aks holda u bazaning ochiq smenasini tanlaydi. */
+  function reopenedShiftForNewDoc() {
+    if (!REOPENED_SHIFT_ID) return null;
+    const s = (DB.shifts || []).find(x => x.id === REOPENED_SHIFT_ID);
+    return s && isShiftUnlocked(s) ? s.id : null;
+  }
+
+  /* =======================================================================
+     Tugallanmagan hujjatlar: provodka kutayotgan va tasdiq kutayotgan
+     -----------------------------------------------------------------------
+     Serverda hujjat ikki bosqichda o'tadi: saqlash (qoralama) va provodka.
+     Prototipda provodka bosqichi yo'q edi, shuning uchun saqlangan hujjatlar
+     qoralama bo'lib qolib, smenani yopishga yo'l qo'ymasdi va operator
+     qaysi hujjat to'xtab turganini ko'ra olmasdi.
+
+     Boshqaruv paneliga "Tugallanmagan hujjatlar" kartochkasi qo'shiladi:
+       * qoralama        → operator "Provodka" bosadi;
+       * yuk yo'lda      → avval fakt kiritiladi ("Ochish");
+       * tasdiq kutmoqda → sababi ko'rinadi, administrator "Tasdiqlash"
+                           yoki "Rad etish" bosadi (rad etilgan hujjat
+                           bekor qilinadi).
+     ======================================================================= */
+
+  const UNFINISHED = ['draft', 'pending_approval'];
+
+  function findDoc(docType, id) {
+    return (DB.docs[docType] || []).find(d => d.id === String(id)) || null;
+  }
+
+  /** Barcha turlardagi tugallanmagan hujjatlar, yangisi yuqorida. */
+  function unfinishedDocs() {
+    const list = [];
+    Object.keys(OPERATION_BY_TYPE).forEach(docType => {
+      (DB.docs[docType] || []).forEach(d => {
+        if (UNFINISHED.includes(d.status)) list.push({ docType, doc: d });
+      });
+    });
+    // Tasdiq kutayotganlar birinchi — ular boshqa odamning qarorini talab qiladi
+    list.sort((a, b) =>
+      (a.doc.status === 'pending_approval' ? 0 : 1) - (b.doc.status === 'pending_approval' ? 0 : 1)
+      || (b.doc.createdAt || 0) - (a.doc.createdAt || 0));
+    return list;
+  }
+
+  /** Hujjatning holati: [yorliq matni, tag rangi, izoh]. */
+  function unfinishedState(doc) {
+    if (doc.status === 'pending_approval') {
+      return ["Tasdiq kutmoqda", 'out', "Administrator qarori kerak"];
+    }
+    if (doc.cargoApi === 'on_road') {
+      return ["Yuk yo'lda", 'mid', "Yetib kelgach, faktni kiritib provodka qiling"];
+    }
+    return ["Provodka kutmoqda", 'mid', "Tekshirib, provodka qiling"];
+  }
+
+  function unfinishedActions(docType, doc) {
+    if (isGuest()) return '';
+    // Operator faqat o'z smenasidagi (yoki ochib berilgan smenadagi) hujjat
+    // bilan ishlaydi — jurnaldagi tahrirlash tugmasi bilan bir xil qoida
+    if (!canEditDoc(doc)) {
+      return `<span class="hint">${ICON_LOCK} Smena egasi yoki administrator</span>`;
+    }
+    const args = `'${docType}','${doc.id}'`;
+    const open = `<button class="btn sm" onclick="openDocForEdit(${args})">Ochish</button>`;
+    if (doc.status === 'pending_approval') {
+      if (isAdmin()) {
+        return `<button class="btn sm primary" onclick="decideDoc(${args},'approved')">Tasdiqlash</button>
+                <button class="btn sm danger" onclick="decideDoc(${args},'rejected')">Rad etish</button>`;
+      }
+      return open;   // operator hujjatni tuzatsa, u qayta qoralamaga o'tadi
+    }
+    if (doc.cargoApi === 'on_road') return open;
+    return `<button class="btn sm primary" onclick="postDoc(${args})">Provodka</button>${open}`;
+  }
+
+  function renderUnfinishedCard() {
+    const items = unfinishedDocs();
+    if (!items.length) return '';
+    const pending = items.filter(i => i.doc.status === 'pending_approval').length;
+    const drafts = items.length - pending;
+
+    const rows = items.map(({ docType, doc }) => {
+      const cfg = DOC_TYPES[docType];
+      const [label, tone, hint] = unfinishedState(doc);
+      const reasons = (doc.approvalReasons || []).length
+        ? `<div class="hint" style="margin-top:4px;white-space:normal;">${doc.approvalReasons.map(esc).join('<br>')}</div>`
+        : (doc.status === 'pending_approval'
+            ? `<div class="hint" style="margin-top:4px;">Sababi saqlanmagan (eski hujjat)</div>` : '');
+      return `<tr>
+        <td><div style="white-space:nowrap;font-family:var(--font-mono);">${esc(doc.docNumber || '—')}</div>
+            <div class="hint">${esc(TYPE_LABELS[docType] || docType)} · ${fmtDate(doc.opDate)}</div></td>
+        <td>${esc(doc.base || '—')}</td>
+        <td>${esc(doc.nomenclature || '—')}</td>
+        <td class="num">${fmt(num(doc[cfg.qtyField]), 0)}</td>
+        <td>${doc.shiftId ? `<span class="badge-num">${esc(String(doc.shiftId))}-Smena</span>` : '—'}</td>
+        <td>${esc(doc.createdBy || '—')}</td>
+        <td style="min-width:170px;max-width:260px;"><span class="tag ${tone}" title="${esc(hint)}">${esc(label)}</span>${reasons}</td>
+        <td><div style="display:flex;flex-direction:column;gap:6px;align-items:stretch;min-width:104px;">${unfinishedActions(docType, doc)}</div></td>
+      </tr>`;
+    }).join('');
+
+    const who = isAdmin()
+      ? "Tasdiq kutayotgan hujjatlar bo'yicha qaror qiling."
+      : "Smena yopilishi uchun har biri provodka qilinishi yoki bekor qilinishi kerak.";
+    return `
+      <div class="card" id="unfinished_card" style="margin-bottom:16px;">
+        <div class="cardhead"><div>
+          <h2>${ICON_CLOCK} Tugallanmagan hujjatlar</h2>
+          <div class="sub">Provodka kutmoqda: <b>${drafts}</b> &nbsp;·&nbsp; Tasdiq kutmoqda: <b>${pending}</b> &nbsp;·&nbsp; ${who}</div>
+        </div></div>
+        <div class="tablewrap"><table class="datatable">
+          <thead><tr><th>Hujjat</th><th>Baza</th><th>Nomenklatura</th>
+            <th>Kg</th><th>Smena</th><th>Muallif</th><th>Holat</th><th></th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table></div>
+      </div>`;
+  }
+
+  /** Kartochka boshqaruv panelida statistik kartalar va jadvallar orasiga qo'yiladi. */
+  const protoRenderDashboard = window.renderDashboard;
+  window.renderDashboard = function renderDashboard() {
+    const html = protoRenderDashboard();
+    const card = renderUnfinishedCard();
+    const anchor = '<div class="dashgrid">';
+    if (!card) return html;
+    return html.includes(anchor) ? html.replace(anchor, card + anchor) : card + html;
+  };
+  // ROUTES jadvali eski funksiyani ushlab qolgan — uni ham almashtiramiz
+  if (typeof ROUTES === 'object' && ROUTES['/'] === protoRenderDashboard) {
+    ROUTES['/'] = window.renderDashboard;
+  }
+
+  /** Hujjatni o'z sahifasida tahrirlash formasida ochadi. */
+  window.openDocForEdit = function openDocForEdit(docType, id) {
+    const doc = findDoc(docType, id);
+    if (!doc) { toast('Hujjat topilmadi — sahifani yangilang', 'danger'); return; }
+    navigate('/' + docType);
+    editDoc(docType, doc.id);
+  };
+
+  /** Qoralamani provodka qiladi. Shubhali bo'lsa server uni tasdiqqa yuboradi. */
+  window.postDoc = async function postDoc(docType, id) {
+    const doc = findDoc(docType, id);
+    if (!doc) { toast('Hujjat topilmadi — sahifani yangilang', 'danger'); return; }
+    try {
+      const { status, data } = await request(`/documents/${doc.serverId}/post`, { method: 'POST' });
+      if (status === 202) {
+        toast(`${data.number}: tizim shubhali deb topdi — administrator tasdig'iga yuborildi. `
+              + (data.reasons || []).join('; '), 'danger');
+      } else {
+        toast(`${data.number} provodka qilindi`);
+        (data.warnings || []).forEach(w => toast(w, 'danger'));   // masalan, dalolatnoma kerak
+      }
+    } catch (error) { toast(error.message, 'danger'); }
+    await window.loadDB();
+    renderRoute();
+  };
+
+  /** Administrator qarori: approved — provodka, rejected — hujjat bekor qilinadi. */
+  window.decideDoc = async function decideDoc(docType, id, decision) {
+    const doc = findDoc(docType, id);
+    if (!doc) { toast('Hujjat topilmadi — sahifani yangilang', 'danger'); return; }
+    const question = decision === 'approved'
+      ? `${doc.docNumber} — tasdiqlash sababi (kamida 5 belgi):`
+      : `${doc.docNumber} — rad etish sababi (kamida 5 belgi). Hujjat bekor qilinadi:`;
+    const reason = prompt(question);
+    if (reason === null) return;
+    if (reason.trim().length < 5) { toast('Sabab juda qisqa', 'danger'); return; }
+    try {
+      await request(`/documents/${doc.serverId}/approval`, {
+        method: 'POST', body: JSON.stringify({ decision, reason: reason.trim() }),
+      });
+      toast(decision === 'approved'
+        ? `${doc.docNumber} tasdiqlandi va provodka qilindi`
+        : `${doc.docNumber} rad etildi va bekor qilindi`, decision === 'approved' ? 'ok' : 'danger');
+    } catch (error) { toast(error.message, 'danger'); }
+    await window.loadDB();
+    renderRoute();
+  };
+
   /* ------------------------------------------------------ sessiyani tiklash
      Sahifa yangilanganda qayta login so'ralmasligi uchun: token saqlanadi va
      oxirgi faollikdan keyin IDLE_MINUTES davomida amal qiladi. Har so'rov
@@ -1037,13 +1439,15 @@
    *  Avval ro'yxatdagi birinchi baza olinardi — bu ekran bilan serverni
    *  bir-biriga qarama-qarshi qo'yardi. */
   function assignUserBase(me) {
+    ME = me || null;
     if (!CURRENT_USER) return;
     const own = REF.depots.find(d => d.id === me.depot_id)
              || REF.depots.find(d => (me.depot_ids || []).includes(d.id));
-    CURRENT_USER.assignedBase = own ? own.name : '';
+    CURRENT_USER.primaryBase = own ? own.name : '';
     CURRENT_USER.bases = (me.depot_ids || [])
       .map(id => (REF.depots.find(d => d.id === id) || {}).name)
       .filter(Boolean);
+    syncWorkBase();
   }
 
   async function restoreSession() {

@@ -48,7 +48,7 @@ Brauzer (prototip)  →  FastAPI (uvicorn :8000)  →  PostgreSQL (:5432)
 | `api/lifecycle.py` | Hujjat hayot sikli va shubha qoidalari |
 | `api/refs.py` | Spravochniklar: mahsulot, kontragent, rezervuar, neftbaza, ro'yxatlar, me'yorlar |
 | `api/users.py` | Foydalanuvchilar, rollar, parollar |
-| `api/shifts.py` | Smenalar |
+| `api/shifts.py` | Smenalar: ochish/yopish, shaxsiy parol, vaqtincha ochib berish |
 | `api/common.py` | Neftbaza doirasi (`depot_scope`), xato matnlari |
 
 ### API adapteri — eng muhim g'oya
@@ -75,6 +75,11 @@ Prototipdagi hujjat turlari API operatsiyalariga shunday mos keladi:
 
 Maydonlar xaritasi adapterdagi `FIELD_MAP` da.
 
+**Diqqat:** adapterdagi hujjat `id` si **matn** (`"15"`), raqam emas. Prototip
+jurnali id ni tugmaga matn qilib yozadi va `===` bilan qidiradi — raqam
+bo'lsa o'chirish va tahrirlash jimgina hech narsa qilmaydi. Server bilan
+ishlashda `serverId` (raqam) ishlatiladi.
+
 ## Qabul qilingan biznes qoidalari
 
 Bular foydalanuvchi bilan kelishilgan. O'zgartirishdan oldin so'rash kerak.
@@ -90,6 +95,13 @@ tasdiq kutadi → administrator qarori
 - Yuk holati "yo'lda" bo'lsa hujjat qoralama bo'lib qoladi, fakt maydonlari
   yashiriladi. "Yetib kelgan" ga o'tganda fakt talab qilinadi.
 - Qoralamani tahrirlash mumkin (`PATCH /documents/{id}`).
+- Saqlash va provodka — alohida bosqichlar. Boshqaruv panelidagi
+  "Tugallanmagan hujjatlar" kartochkasida operator qoralamani provodka
+  qiladi, administrator tasdiq kutayotganini tasdiqlaydi yoki rad etadi
+  (rad etilgan hujjat bekor qilinadi). Shubha sabablari audit jurnaliga
+  (`sent_for_approval`) yoziladi va jurnalda `approval_reasons` bo'lib keladi.
+- Interfeysda "o'chirish" = serverda bekor qilish (`cancelled`). Faqat
+  qoralama bekor qilinadi; bekor qilingan hujjat jurnallarda ko'rinmaydi.
 
 **Kamomad va ortiqcha**
 
@@ -130,6 +142,24 @@ ko'rsatilishi mumkin emas. Tekshiruv ikkala qatlamda: formada ham, serverda ham.
 
 Mehmon cheklovi `auth.py` dagi `get_current_user` ichida — bitta joyda,
 shuning uchun yangi endpoint qo'shilganda himoya o'z-o'zidan ishlaydi.
+
+**Smena**
+
+- Smena bitta bazaga tegishli. Bitta bazada bir vaqtda bitta ochiq smena.
+- Hujjat rezervuar turgan bazaning smenasiga yoziladi.
+- **Bitta operatorda bir vaqtda bitta ochiq smena** — bir nechta bazaga
+  biriktirilgan bo'lsa ham. Administratorga bu cheklov qo'yilmagan.
+- Operator smenani 5 raqamli shaxsiy paroli bilan ochadi, parol serverda
+  tekshiriladi. 15 daqiqada 5 ta xato urinishdan keyin kutish kerak.
+  Administrator smenani parolsiz ochadi.
+- Interfeysda operator faqat o'zi ochgan smenada ishlaydi.
+- Administrator yopilgan smenani **belgilangan muddatga** ochib beradi
+  (1 daqiqa – 8 soat, interfeysda 30 daq / 1 / 2 / 4 soat). Muddat tugashi
+  bilan smena o'z-o'zidan qulflanadi; admin oldinroq ham qulflay oladi.
+  Ochib berilgan smenaga unutilgan **yangi hujjat ham** kiritiladi —
+  bazadagi `check_shift_open()` triggeri buni ruxsat muddati ichida qabul qiladi.
+- Qoidalar `api/shifts.py` boshidagi izohda; `shift_writable()` — "smenaga
+  hozir yozish mumkinmi" sharti, bitta joyda.
 
 **O'chirish o'rniga arxivlash**
 
@@ -185,19 +215,19 @@ Bajarilgan:
 - kg ↔ litr ↔ zichlik avtohisob
 - Rezervuar qoldig'i: o'lchov + harakatlar
 - Foydalanuvchilar, rollar, ko'p bazali biriktiruv, parollar
+- Smena moduli: bazaga bog'langan, shaxsiy parol serverda, admin ruxsati serverda (0007)
+- Tugallanmagan hujjatlar kartochkasi: provodka, admin tasdig'i, jurnaldan o'chirish
 
 Qolgan ishlar (taxminiy tartibda):
 
-1. **Smena moduli** — bazaga bog'lash, shaxsiy parol bilan tasdiqlash,
-   yopiq smenaga berilgan ruxsatni serverda saqlash
-2. **Hisobotlar** — talab qilingan beshtasi:
+1. **Hisobotlar** — talab qilingan beshtasi:
    rezervuar qoldiqlari; mahsulot qoldiqlari; "поставки и отгрузки";
    "переработка сырья и выход продукции" (Движения РВС asosida); "СВОД переработка"
-3. Boshlang'ich qoldiqlar va rezervuar kalibrovkasini serverga ko'chirish
-4. Inventarizatsiya, realizatsiya
-5. Ishlab chiqarish (blending) — keyingi versiyada
-6. 1C bilan almashinuv (XML/CommerceML)
-7. Zavodda joylashtirish: Docker, avtomatik ishga tushish, zaxira nusxa
+2. Boshlang'ich qoldiqlar va rezervuar kalibrovkasini serverga ko'chirish
+3. Inventarizatsiya, realizatsiya
+4. Ishlab chiqarish (blending) — keyingi versiyada
+5. 1C bilan almashinuv (XML/CommerceML)
+6. Zavodda joylashtirish: Docker, avtomatik ishga tushish, zaxira nusxa
 
 ## Eslatmalar
 

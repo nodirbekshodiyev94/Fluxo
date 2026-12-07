@@ -33,6 +33,9 @@ ORDER = [
     "test_proto_save.py",     # prototip formasidan hujjat saqlash
     "test_users.py",          # foydalanuvchilar API
     "test_users_ui.py",       # foydalanuvchilar interfeysi
+    "test_shifts.py",         # smena: baza, shaxsiy parol, vaqtincha ochish (API)
+    "test_shifts_ui.py",      # smena: interfeys orqali
+    "test_unfinished_ui.py",  # tugallanmagan hujjatlar, provodka, admin qarori, o'chirish
 ]
 
 

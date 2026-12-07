@@ -110,6 +110,9 @@ class Shift(Base):
         DateTime(timezone=True), server_default=func.now())
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[str]
+    # 0007 migratsiyasi: administrator yopilgan smenani shu vaqtgacha ochib bergan
+    unlocked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    unlocked_by: Mapped[int | None]
 
 
 class Document(Base):
