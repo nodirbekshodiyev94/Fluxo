@@ -30,6 +30,7 @@ from models import (
 )
 from refs import router as refs_router
 from shifts import router as shifts_router, shift_writable
+from balance import capacity_error, tank_balance
 from users import router as users_router
 
 app = FastAPI(title="NeftBaza Pro API")
@@ -127,21 +128,9 @@ async def current_balance(session: AsyncSession, tank_id: int) -> Decimal:
     yozuvning qoldig'i olinadi.
     """
     tank = await session.scalar(select(Tank).where(Tank.id == tank_id))
-    if tank is not None and tank.measured_at is not None and tank.measured_net_kg is not None:
-        delta = await session.scalar(
-            select(func.coalesce(func.sum(MovementLedger.mass_kg), 0))
-            .where(MovementLedger.tank_id == tank_id,
-                   MovementLedger.posted_at > tank.measured_at)
-        )
-        return tank.measured_net_kg + (delta or Decimal("0"))
-
-    value = await session.scalar(
-        select(MovementLedger.balance_after_kg)
-        .where(MovementLedger.tank_id == tank_id)
-        .order_by(MovementLedger.id.desc())
-        .limit(1)
-    )
-    return value if value is not None else Decimal("0")
+    if tank is None:
+        return Decimal("0")
+    return (await tank_balance(session, tank)).kg
 
 
 @app.get("/health")
@@ -247,7 +236,17 @@ async def write_ledger(session: AsyncSession, doc: Document,
 
     posted = []
     for line in lines:
-        balance = await current_balance(session, line.tank_id)
+        tank = tanks[line.tank_id]
+        current = await tank_balance(session, tank)
+        balance = current.kg
+        # Sig'im — fizik chegara: admin tasdig'i ham uni chetlab o'tolmaydi.
+        # Tekshiruv rezervuar bloklangandan keyin bajariladi, shuning uchun
+        # bir vaqtda kelgan ikki kirim birgalikda sig'imdan oshib keta olmaydi.
+        if line.direction > 0:
+            error = capacity_error(tank, current, line.calc_volume_l,
+                                   line.fact_density or line.doc_density)
+            if error:
+                raise HTTPException(409, error)
         mass_change = line.direction * line.calc_mass_kg
         new_balance = balance + mass_change
         if new_balance < 0:
@@ -319,10 +318,31 @@ async def post_document(document_id: int, session: AsyncSession = Depends(get_se
 
             lines = await load_lines(session, doc)
 
+            # Rezervuarlarni darhol bloklaymiz (write_ledger dagi tartibda):
+            # sig'im va shubha tekshiruvi qulf ostidagi qoldiq bilan ishlaydi.
+            tanks = {t.id: t for t in (await session.scalars(
+                select(Tank).where(Tank.id.in_(sorted({l.tank_id for l in lines})))
+                .order_by(Tank.id).with_for_update())).all()}
+
+            # Sig'imdan oshadigan kirim — shubha emas, xato: administratorga
+            # yuborilmaydi, darhol rad etiladi. Bir hujjatda bir rezervuarga
+            # bir nechta qator bo'lsa, ularning hajmi qo'shib tekshiriladi.
+            added_l: dict[int, Decimal] = {}
             for line in lines:
-                tank = await session.scalar(select(Tank).where(Tank.id == line.tank_id))
-                balance = await current_balance(session, line.tank_id)
-                reasons.extend(suspicion_reasons(doc, line, tank, balance))
+                if line.direction > 0 and line.calc_volume_l:
+                    added_l[line.tank_id] = added_l.get(line.tank_id, Decimal("0")) + line.calc_volume_l
+                    error = capacity_error(tanks[line.tank_id],
+                                           await tank_balance(session, tanks[line.tank_id]),
+                                           added_l[line.tank_id],
+                                           line.fact_density or line.doc_density)
+                    if error:
+                        raise HTTPException(409, error)
+
+            for line in lines:
+                tank = tanks[line.tank_id]
+                current = await tank_balance(session, tank)
+                reasons.extend(suspicion_reasons(doc, line, tank, current.kg,
+                                                 balance_l=current.litres))
                 note = over_norm_warning(line)
                 if note:
                     warnings.append(note)

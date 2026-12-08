@@ -18,7 +18,48 @@ def check(name, cond, detail=""):
         fails.append(name)
 
 
+# Test o'z operatorini, bazasini va smenasini yaratadi. Avval operator1
+# ishlatilardi va test faqat uning tasodifan ochiq smenasi bo'lsa o'tardi:
+# smena moduli qo'shilgach, operator hujjat formasini faqat o'z ochiq smenasi
+# bo'lsa ochadi.
+import time
+import fixtures
+from fixtures import call
+
+SUF = str(int(time.time()))[-5:]
+OP_LOGIN = "op_proto" + SUF
+OP_PASSWORD = "ProtoTest2026"
+SHIFT_PASSWORD = "97531"
+
+
+def prepare_operator():
+    admin = fixtures.admin_token()
+    st, depots = call("GET", "/refs/depots", admin)
+    dep = next((d for d in depots if d["name"] == "TEST-Proto"), None)
+    if dep is None:
+        st, dep = call("POST", "/refs/depots", admin, {"name": "TEST-Proto"})
+    elif not dep["is_active"]:
+        call("PATCH", f"/refs/depots/{dep['id']}", admin, {"is_active": True})
+    fixtures.ensure_tank_in(admin, dep["id"], "TEST-PR1")
+    st, cur = call("GET", f"/shifts/current?depot_id={dep['id']}", admin)
+    if st == 200:
+        call("POST", f"/shifts/close?depot_id={dep['id']}", admin, {})
+    st, user = call("POST", "/users", admin, {
+        "full_name": "Proto Test Operatori", "login": OP_LOGIN, "role": "operator",
+        "depot_ids": [dep["id"]], "depot_id": dep["id"],
+        "password": OP_PASSWORD, "shift_password": SHIFT_PASSWORD})
+    if st != 201:
+        raise RuntimeError(f"Operator yaratilmadi: {user}")
+    st, b = call("POST", "/auth/login", body={"login": OP_LOGIN, "password": OP_PASSWORD})
+    st, shift = call("POST", "/shifts/open", b["access_token"],
+                     {"depot_id": dep["id"], "shift_password": SHIFT_PASSWORD})
+    if st != 201:
+        raise RuntimeError(f"Smena ochilmadi: {shift}")
+    return admin, dep["id"], user["id"], b["access_token"]
+
+
 async def main():
+    admin, depot_id, op_id, op_token = prepare_operator()
     async with async_playwright() as p:
         b = await p.chromium.launch(args=["--no-sandbox"])
         pg = await b.new_page(viewport={"width": 1500, "height": 1000})
@@ -37,8 +78,8 @@ async def main():
         print("\n2. Server orqali kirish")
         await pg.click("button.auth-role-btn:has-text('Foydalanuvchi')")
         await pg.wait_for_timeout(400)
-        await pg.fill("#auth_username", "operator1")
-        await pg.fill("#auth_password", "Operator12345")
+        await pg.fill("#auth_username", OP_LOGIN)
+        await pg.fill("#auth_password", OP_PASSWORD)
         await pg.click("button.btn.primary:has-text('Kirish')")
         await pg.wait_for_timeout(2500)
         shell = await pg.is_visible("#shell")
@@ -72,7 +113,10 @@ async def main():
         await pg.click("text=Avtotransport")
         await pg.wait_for_timeout(900)
         await pg.click("button:has-text('Yangi hujjat')")
-        await pg.wait_for_timeout(900)
+        try:
+            await pg.wait_for_selector("#f_prihodAvto_opDate", timeout=8000)
+        except Exception:
+            pass
         check("forma ochildi", await pg.is_visible("#f_prihodAvto_opDate"))
         await pg.screenshot(path="/tmp/proto_form.png")
 
@@ -81,6 +125,9 @@ async def main():
         check("konsolda xato yo'q", not real, str(real[:4]))
         await b.close()
 
+    # Tozalash: smena yopiladi, sinov operatori arxivga olinadi
+    call("POST", f"/shifts/close?depot_id={depot_id}", op_token, {})
+    call("PATCH", f"/users/{op_id}", admin, {"is_active": False})
     print("\n" + ("HAMMASI O'TDI" if not fails else f"XATOLAR: {fails}"))
 
 

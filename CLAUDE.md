@@ -122,10 +122,18 @@ qoldiq = oxirgi qo'lda o'lchov (sof og'irlik)
 ```
 
 - O'lchov `tanks.measured_*` ustunlarida, vaqti `measured_at` da.
+- Qoldiq **kg va litrda** bitta funksiyada: `api/balance.py` (`tank_balance`).
+  Litr harakatlar jurnalidagi `volume_l` dan yig'iladi, zichlikdan taxmin
+  qilinmaydi — o'lchovsiz rezervuar ham panelda to'g'ri foiz bilan ko'rinadi.
 - Spravochnik jadvali ham, Boshqaruv paneli ham shu bitta hisobni o'qiydi.
 - Sig'im **litrda**. "Rezervuar sig'imi" maydonida `200000` → 200 000 litr,
   `V-250` → 250 000 litr.
 - To'lish foizi **hajm bo'yicha** o'lchanadi, og'irlik bo'yicha emas.
+- **Sig'im — mutlaq chegara.** Yangi hajm = joriy hajm + kirim hajmi (litr).
+  Sig'imdan oshsa provodka 409 bilan rad etiladi, admin tasdig'i ham chetlab
+  o'tolmaydi. Tekshiruv rezervuar FOR UPDATE bloklangandan keyin bajariladi
+  (parallel kirimlar ham himoyalangan). 98–100% oralig'i — shubhali, admin
+  tasdig'i bilan o'tadi.
 
 **Rezervuar va mahsulot**
 
@@ -174,6 +182,28 @@ qaytariladi.
 - Smena (shaxsiy) paroli — aniq 5 raqam
 - Administrator parolni tiklaydi, lekin ko'ra olmaydi
 - Oxirgi faol administratorni arxivlash yoki rolini pasaytirish taqiqlangan
+
+## 09.12.2026 da qabul qilingan qarorlar (9 ta vazifa rejasi)
+
+Reja: `Fluxo texnik audit va reja.docx`. Bosqichlar: 1) T8+T9A ✅,
+2) T9B+T3, 3) T4, 4) T2+T6+T7, 5) T1, 6) T5.
+
+- S1: ko'p bazali operatorning "o'z bazasi" — ochiq smenasi turgan baza.
+- S2: operator o'z bazasidagi va umumiy spravochniklarni (kontragent,
+  ro'yxatlar, bazasiz nomenklatura) yaratadi, tahrirlaydi, arxivlaydi.
+  Tiklash va neftbazalarning o'zi — faqat admin.
+- S3: admin tasdiqlasa — hujjat darhol o'tkazma qilinadi.
+- S4: admin rad etsa — hujjat sababi bilan operatorga qoralama bo'lib qaytadi.
+- S5: admin oddiy qoralamalarni kartochkada ko'rmaydi; jurnalda ko'radi va
+  favqulodda bekor qila oladi.
+- S6: 98–100% — shubhali; 100% dan oshsa — mutlaq blok.
+- S7: mahsulot biriktirilmagan rezervuarga kirim/chiqim rad etiladi.
+- S8: me'yori yo'q mahsulotga avto-kirim o'tadi, ogohlantirish bilan.
+- S9: kg / litr / zichlik moslik chegarasi — 0,1%.
+- S10: server xabarlari frontenddagi yagona lug'at orqali tarjima qilinadi;
+  Excel varaq nomlari tarjima qilinmaydi.
+- Statuslar: yangi status qo'shilmaydi (approved/rejected — discrepancy_approvals).
+- O'zbekcha interfeysda "Provodka" o'rniga **"O'tkazma"**.
 
 ## Ishga tushirish
 

@@ -78,7 +78,8 @@ def over_norm_warning(line) -> str | None:
 
 
 def suspicion_reasons(doc, line, tank, balance_kg: Decimal,
-                      today: date | None = None) -> list[str]:
+                      today: date | None = None,
+                      balance_l: Decimal | None = None) -> list[str]:
     """Operatsiya shubhalimi — sabablar ro'yxati (bo'sh bo'lsa shubha yo'q).
 
     Shubhali hujjat qoldiqqa tushmaydi: administrator qaror qilishi kerak.
@@ -120,12 +121,19 @@ def suspicion_reasons(doc, line, tank, balance_kg: Decimal,
         reasons.append(
             f"Hujjat sanasi {doc.doc_date} — bugundan {BACKDATE_DAYS} kundan ko'proq orqada")
 
-    # 5. Kirimdan keyin rezervuar to'lib ketadi
+    # 5. Kirimdan keyin rezervuar xavfli darajada to'ladi (98–100%).
+    #    100% dan oshishi bu yerga yetib kelmaydi: u shubha emas, xato va
+    #    provodkada darhol rad etiladi (balance.capacity_error).
+    #    Hisob litrda: joriy hajm + kirim hajmi. Joriy hajm noma'lum bo'lsa,
+    #    eski usul — kg ni kirim zichligiga bo'lish.
     if line.direction > 0 and tank is not None and tank.capacity_l:
+        add_l = line.calc_volume_l
         density = line.fact_density or line.doc_density
-        if density:
-            after_l = (balance_kg + (line.accepted_kg or Decimal("0"))) / density
-            fill = _pct(after_l, tank.capacity_l)
+        current_l = balance_l
+        if current_l is None and density:
+            current_l = balance_kg / density
+        if add_l is not None and current_l is not None:
+            fill = _pct(current_l + add_l, tank.capacity_l)
             if fill > CAPACITY_LIMIT_PCT:
                 reasons.append(
                     f"{tank.code} rezervuari kirimdan keyin {fill}% ga to'ladi — "

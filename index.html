@@ -2169,7 +2169,7 @@ function recalcAvtoPreview(docType){
     const check = (baseEl && resEl && baseEl.value && resEl.value) ? checkReservoirCapacity(docType, baseEl.value, resEl.value, acc, editId) : {ok:true};
     if(!check.ok){
       warnEl.style.display = 'block';
-      warnEl.textContent = `Rezervuar sig'imi yetarli emas! Bo'sh joy: ${fmt(check.available,1)} kg (sig'im: ${fmt(check.volume,0)} kg)`;
+      warnEl.textContent = `Rezervuar sig'imi yetarli emas! Bo'sh joy: ${fmt(check.available,1)} l (sig'im: ${fmt(check.volume,0)} l)`;
     } else {
       warnEl.style.display = 'none';
     }
@@ -2288,7 +2288,7 @@ async function saveDoc(docType){
   if(docType === 'prihodAvto' && obj.reservoir && obj.base && obj.cargoStatus !== "Yo'lda"){
     const check = checkReservoirCapacity(docType, obj.base, obj.reservoir, num(obj.accepted), editId);
     if(!check.ok){
-      toast(`Rezervuar sig'imi yetarli emas! Bo'sh joy: ${fmt(check.available,1)} kg (sig'im: ${fmt(check.volume,0)} kg, hozirgi qoldiq: ${fmt(check.balance,1)} kg)`, 'danger');
+      toast(`Rezervuar sig'imi yetarli emas! Bo'sh joy: ${fmt(check.available,1)} l (sig'im: ${fmt(check.volume,0)} l, hozirgi qoldiq: ${fmt(check.balance,1)} l)`, 'danger');
       return;
     }
   }
@@ -3790,19 +3790,28 @@ async function removeRef(idx){
 }
 
 /* ---------------- Dashboard ---------------- */
+/* Rezervuardagi mahsulot hajmi, litr. Serverga ulanganda tayyor qiymat
+   keladi (harakatlar jurnalidan yig'ilgan); aks holda kg zichlikka bo'linadi. */
+function reservoirVolumeL(res){
+  if(res.balanceL!=null) return num(res.balanceL);
+  const d = num(res.density);
+  return d ? round2(reservoirBalance(res)/d) : 0;
+}
+/* Sig'im tekshiruvi LITRDA: sig'im hajmiy kattalik. Avval litr sig'imdan
+   kg qoldiq ayirilardi — birliklar aralashib, natija noto'g'ri chiqardi.
+   Bu faqat oldindan ogohlantirish; hal qiluvchi tekshiruv serverda. */
 function checkReservoirCapacity(docType, base, reservoirName, newQty, excludeId){
   const res = (DB.refs.reservoirs||[]).find(r => r.name===reservoirName && r.base===base);
   if(!res || !res.volume) return { ok:true };
-  let balance = reservoirBalance(res);
-  if(excludeId){
-    const oldDoc = (DB.docs[docType]||[]).find(d=>d.id===excludeId);
-    if(oldDoc && oldDoc.reservoir===reservoirName && oldDoc.base===base){
-      balance -= num(oldDoc.accepted!=null?oldDoc.accepted:oldDoc.factKg);
-    }
-  }
-  const available = round2(num(res.volume) - balance);
-  if(num(newQty) > available + 0.001){
-    return { ok:false, available, volume:res.volume, balance:round2(balance) };
+  const factL = num(document.getElementById(`f_${docType}_factLiter`)?.value);
+  const factD = num(document.getElementById(`f_${docType}_factDensity`)?.value) || num(res.density);
+  const addL = factL || (factD ? round2(num(newQty)/factD) : 0);
+  // Qoralama hujjat server qoldig'iga kirmagan, shuning uchun tahrirlashda
+  // uni ayirish shart emas (excludeId faqat brauzer hisobida kerak edi).
+  const balanceL = reservoirVolumeL(res);
+  const available = round2(num(res.volume) - balanceL);
+  if(addL > available + 0.001){
+    return { ok:false, available: Math.max(0, available), volume:res.volume, balance:round2(balanceL) };
   }
   return { ok:true };
 }
@@ -3900,7 +3909,8 @@ function renderDashboard(){
 
   const statReservoirs = statBase ? refList('reservoirs').filter(r => r.base === statBase) : refList('reservoirs');
   const totalReservoirVol = statReservoirs.reduce((s,r)=>s+num(r.volume),0);
-  const totalReservoirBal = statReservoirs.reduce((s,r)=>s+reservoirBalance(r),0);
+  // To'lish foizi HAJM bo'yicha: litr / litr. Avval kg litrga bo'linardi.
+  const totalReservoirBal = statReservoirs.reduce((s,r)=>s+reservoirVolumeL(r),0);
   const fillPct = totalReservoirVol ? round2(totalReservoirBal/totalReservoirVol*100) : 0;
 
   const recentAll = [];
@@ -4381,8 +4391,8 @@ const P = [
  [/^(\d+)-Smenaga kirdingiz — ma'lumot kiritishni davom ettirishingiz mumkin$/, "Вы вошли в смену №$1 — можно продолжить ввод данных"],
  [/^(\d+)-Smena (\d+) daqiqaga tahrirlashga ochildi$/, "Смена №$1 открыта для редактирования на $2 мин"],
  [/^Nom yangilandi · (\d+) ta yozuvda almashtirildi$/, "Наименование обновлено · заменено записей: $1"],
- [/^Rezervuar sig'imi yetarli emas! Bo'sh joy: (.+?) kg \(sig'im: (.+?) kg(?:, hozirgi qoldiq: (.+?) kg)?\)$/,
-   (m,a,b,c)=>"Недостаточно ёмкости резервуара! Свободно: "+a+" кг (ёмкость: "+b+" кг"+(c?", текущий остаток: "+c+" кг":"")+")"],
+ [/^Rezervuar sig'imi yetarli emas! Bo'sh joy: (.+?) l \(sig'im: (.+?) l(?:, hozirgi qoldiq: (.+?) l)?\)$/,
+   (m,a,b,c)=>"Недостаточно ёмкости резервуара! Свободно: "+a+" л (ёмкость: "+b+" л"+(c?", текущий остаток: "+c+" л":"")+")"],
  [/^Manba varaq: (.+)$/, "Исходный лист: $1"],
  [/^To'ldiring: (.+)$/, (m,a)=>"Заполните: "+a.split(', ').map(x=>DN[x]||x).join(', ')],
  [/^(.+) neftbazasi rezervuarlari$/, "Резервуары нефтебазы $1"],

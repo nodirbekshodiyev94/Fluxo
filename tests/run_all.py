@@ -38,6 +38,8 @@ ORDER = [
     "test_unfinished_ui.py",  # tugallanmagan hujjatlar, provodka, admin qarori, o'chirish
     "test_two_tabs_ui.py",    # bitta brauzerda admin va operator oynalari
     "test_refs_save_ui.py",   # spravochnik saqlash faqat o'zgarganini yuboradi
+    "test_tank_volume.py",    # T8: rezervuar hajmi litrda, panel vizuali
+    "test_capacity.py",       # T9A: sig'imdan ortiq kirim mutlaq taqiqlanadi
 ]
 
 
@@ -72,8 +74,12 @@ def main() -> int:
     started = time.time()
     for name in files:
         print(f"{name:<24}", end="", flush=True)
+        # UTF-8 majburiy: Windows'da chiqish quvuri (pipe) mahalliy kodirovkada
+        # (cp1251) ochiladi va "→" kabi belgilar testni yiqitib yuboradi.
+        env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
         proc = subprocess.run([sys.executable, str(here / name)],
-                              capture_output=True, text=True, timeout=600)
+                              capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", env=env, timeout=600)
         tail = (proc.stdout or "").strip().split("\n")[-1] if proc.stdout else ""
         if "HAMMASI O'TDI" in tail:
             print("o'tdi")

@@ -16,6 +16,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth import CurrentUser, get_current_user, require_admin
+from balance import tank_balance as balance_of
 from common import apply_depot_filter, db_error_text, depot_scope, resolve_depot
 from database import get_session
 from models import (AuditLog, Counterparty, Depot, LookupValue, LossNorm, Product,
@@ -288,26 +289,8 @@ class TankRefOut(BaseModel):
 
 
 async def tank_balance(session: AsyncSession, tank: Tank) -> Decimal:
-    """Rezervuarning joriy qoldig'i, kg.
-
-    main.current_balance() bilan bir xil qoida: oxirgi qo'lda o'lchov
-    ustiga undan keyingi kirim/chiqimlar qo'shiladi. Spravochnik va
-    Boshqaruv paneli shu bitta hisobdan oziqlanadi.
-    """
-    if tank.measured_at is not None and tank.measured_net_kg is not None:
-        delta = await session.scalar(
-            select(func.coalesce(func.sum(MovementLedger.mass_kg), 0))
-            .where(MovementLedger.tank_id == tank.id,
-                   MovementLedger.posted_at > tank.measured_at)
-        )
-        return tank.measured_net_kg + (delta or Decimal("0"))
-
-    value = await session.scalar(
-        select(MovementLedger.balance_after_kg)
-        .where(MovementLedger.tank_id == tank.id)
-        .order_by(MovementLedger.id.desc()).limit(1)
-    )
-    return value if value is not None else Decimal("0")
+    """Rezervuarning joriy qoldig'i, kg (balance.tank_balance ning kg qismi)."""
+    return (await balance_of(session, tank)).kg
 
 
 async def tank_row_out(session: AsyncSession, tank: Tank) -> TankRefOut:
@@ -324,10 +307,11 @@ async def tank_row_out(session: AsyncSession, tank: Tank) -> TankRefOut:
             select(func.count()).select_from(TankCalibration)
             .where(TankCalibration.tank_id == tank.id, TankCalibration.valid_from == latest)
         ) or 0
-    # Joriy qoldiq: oxirgi o'lchov + keyingi harakatlar
-    balance_kg = await tank_balance(session, tank)
-    density = tank.measured_density
-    balance_l = (balance_kg / density).quantize(Decimal("0.001")) if density else None
+    # Joriy qoldiq: oxirgi o'lchov + keyingi harakatlar — kg va litrda.
+    # Litr harakatlar jurnalidan yig'iladi, zichlikdan taxmin qilinmaydi:
+    # o'lchovi yo'q rezervuar ham panelda to'g'ri foiz bilan ko'rinadi.
+    current = await balance_of(session, tank)
+    balance_kg, balance_l = current.kg, current.litres
 
     return TankRefOut(
         id=tank.id, depot_id=tank.depot_id, code=tank.code, capacity_l=tank.capacity_l,
