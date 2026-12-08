@@ -1696,13 +1696,25 @@ function reservoirOptionsHtml(base, selected){
   items.forEach(o => { opts += `<option value="${esc(o.name)}" ${o.name===selected?'selected':''}>${esc(o.name)}${o.kind?` (${esc(o.kind)})`:''}</option>`; });
   return opts;
 }
-/* Nomenklatura — Neftbaza VA Rezervuar ikkalasi tanlangandan keyingina faollashadi */
+/* Nomenklatura rezervuardan olinadi (T9B): har bir rezervuarda bitta mahsulot.
+   Foydalanuvchi uni tanlamaydi — maydon avtomatik to'ldiriladi va o'zgarmaydi.
+   Server ham hujjat mahsulotini rezervuarnikiga tenglashtiradi. */
+function reservoirProduct(base, reservoir){
+  const r = refList('reservoirs').find(o => o.base === base && o.name === reservoir);
+  return r ? (r.product || '') : '';
+}
 function nomenclatureOptionsHtml(base, reservoir, selected){
   if(!base || !reservoir) return `<option value="">Avval Neftbaza va Rezervuarni tanlang</option>`;
-  const sel = selected||'';
-  let opts = '<option value="">— tanlang —</option>';
-  nomNamesForBase(base).forEach(n => { opts += `<option value="${esc(n)}" ${n===sel?'selected':''}>${esc(n)}</option>`; });
-  return opts;
+  const product = reservoirProduct(base, reservoir);
+  if(!product) return `<option value="">Rezervuarga mahsulot biriktirilmagan</option>`;
+  return `<option value="${esc(product)}" selected>${esc(product)}</option>`;
+}
+/* Operatorning ish bazasi — smenasi turgan baza (T3, qaror S1).
+   Admin uchun bo'sh: u bazani o'zi tanlaydi. */
+function formLockedBase(){
+  if(!isUser()) return '';
+  const sh = (typeof effectiveShiftObj === 'function') ? effectiveShiftObj() : null;
+  return (sh && sh.base) || currentUserBase() || '';
 }
 /* Neftbaza o'zgarganda: Rezervuar tozalanadi/qayta filtrlanadi, Nomenklatura ham tozalanib disabled bo'ladi */
 function onDocBaseChange(docType){
@@ -1726,11 +1738,25 @@ function onDocReservoirChange(docType){
   const res = resSel ? resSel.value : '';
   const gated = !(base && res);
   nomEl.value = '';
-  nomEl.disabled = gated;
+  nomEl.disabled = true;               // nomenklatura rezervuardan olinadi
   if(nomEl.tagName === 'SELECT'){
     nomEl.innerHTML = nomenclatureOptionsHtml(base, res, '');
+    nomEl.dispatchEvent(new Event('change', { bubbles: true }));   // me'yor qayta hisoblansin
   } else {
     nomEl.placeholder = gated ? 'Avval Neftbaza va Rezervuarni tanlang' : 'Qidirish uchun yozing…';
+  }
+  // Izoh: nega nomenklatura o'zgarmasligi (yoki nega bo'sh ekani)
+  const hintId = `nomlock_${docType}`;
+  document.getElementById(hintId)?.remove();
+  if(!gated){
+    const product = reservoirProduct(base, res);
+    const hint = document.createElement('div');
+    hint.id = hintId;
+    hint.style.cssText = 'margin-top:4px;font-size:11.5px;color:' + (product ? 'var(--text-dim)' : 'var(--danger)') + ';';
+    hint.textContent = product
+      ? `${res} rezervuarida "${product}" bor — mahsulot o'zgartirilmaydi`
+      : `${res} rezervuariga mahsulot biriktirilmagan — avval Ma'lumotnomalarda biriktiring`;
+    nomEl.parentElement?.appendChild(hint);
   }
 }
 
@@ -2066,7 +2092,7 @@ function fieldHtml(docType, f, currentVal){
       inner = `<input type="text" id="${id}" list="dl_${id}" placeholder="${gated ? 'Avval Neftbaza va Rezervuarni tanlang' : 'Qidirish uchun yozing…'}" value="${val?esc(val):''}" autocomplete="off" ${gated?'disabled':''}>
         <datalist id="dl_${id}">${refDatalistHtml(f.ref)}</datalist>`;
     } else {
-      inner = `<select id="${id}" ${gated?'disabled':''}>${nomenclatureOptionsHtml(base, res, val||'')}</select>`;
+      inner = `<select id="${id}" disabled title="Rezervuarga biriktirilgan mahsulot">${nomenclatureOptionsHtml(base, res, val||'')}</select>`;
     }
   } else if(f.type==='autocomplete' && f.ref){
     inner = `<input type="text" id="${id}" list="dl_${id}" placeholder="Qidirish uchun yozing…" value="${val?esc(val):''}" autocomplete="off">
@@ -2075,7 +2101,14 @@ function fieldHtml(docType, f, currentVal){
     const base = FORM_BASE_CTX || '';
     inner = `<select id="${id}" ${base?'':'disabled'} onchange="onDocReservoirChange('${docType}')">${reservoirOptionsHtml(base, val||'')}</select>`;
   } else if(f.key==='base' && f.ref==='bases'){
-    inner = `<select id="${id}" onchange="onDocBaseChange('${docType}')">${refOptionsHtml('bases', val||'')}</select>`;
+    const locked = formLockedBase();
+    if(locked){
+      // Operator: baza smenasidan olinadi va o'zgartirilmaydi (server ham tekshiradi)
+      const b = val || locked;
+      inner = `<select id="${id}" disabled title="Smenangiz bazasi"><option value="${esc(b)}" selected>${esc(b)}</option></select>`;
+    } else {
+      inner = `<select id="${id}" onchange="onDocBaseChange('${docType}')">${refOptionsHtml('bases', val||'')}</select>`;
+    }
   } else if(f.type==='select' && f.ref){
     inner = `<select id="${id}">${refOptionsHtml(f.ref, val||'')}</select>`;
   } else if(f.type==='select' && f.options){
@@ -2232,7 +2265,7 @@ function renderDocForm(docType){
   const cfg = DOC_TYPES[docType];
   const editId = EDITING_ID[docType];
   const record = editId ? DB.docs[docType].find(d => d.id === editId) : null;
-  FORM_BASE_CTX = record ? (record.base || '') : '';
+  FORM_BASE_CTX = record ? (record.base || '') : formLockedBase();
   FORM_RESERVOIR_CTX = record ? (record.reservoir || '') : '';
   const izohAfterPreview = docType === 'prihodVagon' || docType === 'prihodAvto';
   const mainSections = izohAfterPreview ? cfg.sections.filter(sec => sec.title !== 'Izoh') : cfg.sections;
@@ -3378,8 +3411,24 @@ let RESCAL_EDIT = null; // {table:'main'|'pending', id}
 let RESCAL_FORM_OPEN = false;
 let RESCAL_DEFAULT_TABLE = 'main';
 let RESCAL_FILTER_BASE = '';
-function rescalRow(field, value, disabled){
+/* Mahsulot ro'yxatdan tanlanadi (T9B): qo'lda yozilgan nom Nomenklaturadagi
+   bilan bir harf farq qilsa ham mahsulot jimgina biriktirilmay qolardi. */
+function rescalProductOptions(base, value){
+  const names = base ? nomNamesForBase(base) : [];
+  const v = value || '';
+  let opts = `<option value="">— biriktirilmagan —</option>`;
+  names.forEach(n => { opts += `<option value="${esc(n)}" ${n===v?'selected':''}>${esc(n)}</option>`; });
+  // Nomenklaturada yo'q eski qiymat yo'qolib qolmasin — ko'rinib tursin
+  if(v && !names.includes(v)) opts += `<option value="${esc(v)}" selected>${esc(v)} (nomenklaturada yo'q)</option>`;
+  return opts;
+}
+function rescalRow(field, value, disabled, base){
   const id = `rescal_${field}`;
+  if(field === 'productName'){
+    base = base || RESCAL_FILTER_BASE || currentUserBase();
+    return `<div class="field"><label>${esc(RESCAL_FIELDS.find(f=>f[0]===field)[1])}</label>
+      <select id="${id}"${disabled?' disabled':''}>${rescalProductOptions(base, value)}</select></div>`;
+  }
   const isNum = RESCAL_NUM_FIELDS.includes(field);
   return `<div class="field"><label>${esc(RESCAL_FIELDS.find(f=>f[0]===field)[1])}</label>
     <input type="${isNum?'number':'text'}" step="any" id="${id}" value="${value!=null?esc(value):''}"${disabled?' disabled':''}></div>`;
@@ -3388,6 +3437,9 @@ function rescalRow(field, value, disabled){
 function onRescalBaseChange(){
   const base = (document.getElementById('rescal_base')||{}).value || '';
   const on = !!base;
+  // Baza almashsa — mahsulot ro'yxati ham shu baza nomenklaturasiga almashadi
+  const prodEl = document.getElementById('rescal_productName');
+  if(prodEl) prodEl.innerHTML = rescalProductOptions(base, prodEl.value);
   ['rescal_table','rescal_save_btn', ...RESCAL_FIELDS.map(f=>'rescal_'+f[0])].forEach(id=>{
     const el = document.getElementById(id); if(el) el.disabled = !on;
   });
@@ -3426,7 +3478,7 @@ function renderReservoirCalibPage(){
       <option value="pending" ${activeTable==='pending' ? 'selected':''}>Tushirib olinmagan mahsulotlar</option>
     </select></div>`;
 
-  const formFields = RESCAL_FIELDS.map(([fk]) => rescalRow(fk, editRecord ? editRecord[fk] : '', !baseVal)).join('');
+  const formFields = RESCAL_FIELDS.map(([fk]) => rescalRow(fk, editRecord ? editRecord[fk] : '', !baseVal, baseVal)).join('');
 
   const addForm = (RESCAL_FORM_OPEN || editRecord) ? `
     <div class="card">

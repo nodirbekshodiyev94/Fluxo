@@ -104,7 +104,8 @@ check("A smenasiga yozildi", doc.get("shift_id") == shift_a["shift_id"], str(doc
 st, r = call("POST", f"/documents/{doc.get('document_id')}/post", op)
 check("provodka o'tdi", st == 200, f"{st} {r}")
 st, r = call("POST", "/documents", op, receipt(tank_b, "TTN-SM-2"))
-check("B bazada smena yo'q — rad etildi", st == 409, f"{st} {r}")
+# Operator smenasi A bazada — B bazaning rezervuariga hujjat kiritolmaydi (T3)
+check("smena bazasidan tashqari — rad etildi", st == 403 and "smenangiz bazasida" in str(r), f"{st} {r}")
 
 st, r = call("POST", f"/shifts/close?depot_id={dep_a}", op, {})
 check("A smenasi yopildi", st == 200 and r.get("status") == "closed", f"{st} {r}")

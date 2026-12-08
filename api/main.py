@@ -504,6 +504,52 @@ SHIFT_STATE = case(
 )
 
 
+async def operator_shift(session: AsyncSession, user: CurrentUser, tank: Tank) -> Shift:
+    """Operator hujjatni faqat O'Z ochiq smenasi bazasida kiritadi (T3, qaror S1).
+
+    Operator bir nechta bazaga biriktirilishi mumkin, lekin bir vaqtda faqat
+    bittasida smenada bo'ladi — uning ish bazasi shu. Avval server istalgan
+    biriktirilgan bazaning ochiq smenasini (boshqa operatorniki bo'lsa ham)
+    qabul qilardi; endi API orqali boshqa baza rezervuarini yuborish ham rad
+    etiladi. Admin ochib bergan yopiq smenaga yozish alohida yo'l (shift_id).
+    """
+    own = await session.scalar(
+        select(Shift).where(Shift.opened_by == user.id, Shift.status == "open"))
+    if own is None:
+        raise HTTPException(409, "Sizda ochiq smena yo'q. Avval smenani oching")
+    if own.depot_id != tank.depot_id:
+        names = dict((await session.execute(
+            select(Depot.id, Depot.name).where(Depot.id.in_([own.depot_id, tank.depot_id]))
+        )).all())
+        raise HTTPException(
+            403, f"Siz \"{names.get(own.depot_id)}\" bazasida smenadasiz, "
+                 f"{tank.code} rezervuari esa \"{names.get(tank.depot_id)}\" bazasida. "
+                 f"Hujjat faqat smenangiz bazasida kiritiladi")
+    return own
+
+
+async def tank_product_id(session: AsyncSession, tank: Tank, requested: int | None) -> int:
+    """Hujjat mahsuloti — rezervuarga biriktirilgan mahsulot (T9B).
+
+    Bir rezervuarda bitta mahsulot turadi: aralashtirish qoldiqni buzadi.
+    Shuning uchun mahsulot hujjatdan emas, rezervuardan olinadi. Mahsuloti
+    biriktirilmagan rezervuarga kirim ham, chiqim ham qilinmaydi (qaror S7) —
+    avval spravochnikda biriktiriladi. API orqali boshqa product_id yuborilsa,
+    so'rov rad etiladi.
+    """
+    if tank.product_id is None:
+        raise HTTPException(
+            422, f"{tank.code} rezervuariga mahsulot biriktirilmagan. "
+                 f"Avval Ma'lumotnomalar - Rezervuarlar bo'limida mahsulot biriktiring")
+    if requested is not None and requested != tank.product_id:
+        tank_product = await session.scalar(
+            select(Product.name).where(Product.id == tank.product_id))
+        raise HTTPException(
+            422, f"{tank.code} rezervuarida \"{tank_product}\" bor. "
+                 f"Bu rezervuarga boshqa mahsulot kiritib bo'lmaydi")
+    return tank.product_id
+
+
 async def writable_shift(session: AsyncSession, shift_id: int, tank: Tank) -> Shift:
     """Hujjat ko'rsatilgan smenaga yozilishi mumkinligini tekshiradi.
 
@@ -616,21 +662,7 @@ async def create_document(data: DocumentIn, session: AsyncSession = Depends(get_
                 raise HTTPException(422, f"{tank.code} rezervuari '{tank.status}' holatida")
 
 
-            # Rezervuarga mahsulot biriktirilgan bo'lsa, hujjatda boshqa
-            # mahsulot ko'rsatilishi mumkin emas: bir rezervuarda bir vaqtda
-            # bitta mahsulot turadi, aralashtirish qoldiqni buzadi.
-            if (tank.product_id is not None and data.product_id is not None
-                    and data.product_id != tank.product_id):
-                tank_product = await session.scalar(
-                    select(Product.name).where(Product.id == tank.product_id))
-                raise HTTPException(
-                    422, f"{tank.code} rezervuarida \"{tank_product}\" bor. "
-                         f"Bu rezervuarga boshqa mahsulot kiritib bo'lmaydi")
-            product_id = data.product_id or tank.product_id
-            if product_id is None:
-                raise HTTPException(
-                    422, f"{tank.code} rezervuariga mahsulot biriktirilmagan, "
-                         f"product_id ko'rsating")
+            product_id = await tank_product_id(session, tank, data.product_id)
 
             if data.counterparty_id is not None:
                 exists = await session.scalar(
@@ -640,6 +672,8 @@ async def create_document(data: DocumentIn, session: AsyncSession = Depends(get_
 
             if data.shift_id is not None:
                 shift = await writable_shift(session, data.shift_id, tank)
+            elif user.role == "operator":
+                shift = await operator_shift(session, user, tank)
             else:
                 shift = await session.scalar(
                     select(Shift).where(Shift.depot_id == tank.depot_id, Shift.status == "open"))
@@ -841,19 +875,15 @@ async def update_document(document_id: int, data: DocumentPatchIn,   # type: ign
                 raise HTTPException(422, f"{tank.code} rezervuari '{tank.status}' holatida")
 
 
-            # Rezervuarga mahsulot biriktirilgan bo'lsa, hujjatda boshqa
-            # mahsulot ko'rsatilishi mumkin emas: bir rezervuarda bir vaqtda
-            # bitta mahsulot turadi, aralashtirish qoldiqni buzadi.
-            if (tank.product_id is not None and merged.get("product_id") is not None
-                    and merged.get("product_id") != tank.product_id):
-                tank_product = await session.scalar(
-                    select(Product.name).where(Product.id == tank.product_id))
+            # Hujjat boshqa bazaga ko'chirilmaydi: u o'z bazasining smenasida turadi
+            if tank.depot_id != doc.depot_id:
                 raise HTTPException(
-                    422, f"{tank.code} rezervuarida \"{tank_product}\" bor. "
-                         f"Bu rezervuarga boshqa mahsulot kiritib bo'lmaydi")
-            product_id = merged.get("product_id") or tank.product_id
-            if product_id is None:
-                raise HTTPException(422, f"{tank.code} rezervuariga mahsulot biriktirilmagan")
+                    422, f"{tank.code} rezervuari boshqa bazada. Hujjatni boshqa bazaga "
+                         f"ko'chirib bo'lmaydi — uni bekor qilib, yangisini kiriting")
+            # Faqat shu so'rovda kelgan product_id tekshiriladi: rezervuar
+            # almashtirilsa, mahsulot yangi rezervuarnikiga o'zi almashadi.
+            product_id = await tank_product_id(session, tank, incoming.get("product_id"))
+            merged["product_id"] = product_id
 
             if merged.get("counterparty_id") is not None:
                 exists = await session.scalar(

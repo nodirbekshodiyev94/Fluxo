@@ -40,6 +40,7 @@ ORDER = [
     "test_refs_save_ui.py",   # spravochnik saqlash faqat o'zgarganini yuboradi
     "test_tank_volume.py",    # T8: rezervuar hajmi litrda, panel vizuali
     "test_capacity.py",       # T9A: sig'imdan ortiq kirim mutlaq taqiqlanadi
+    "test_tank_nomenclature.py",  # T9B + T3: nomenklatura rezervuardan, baza smenadan
 ]
 
 
@@ -73,7 +74,7 @@ def main() -> int:
     passed, failed = [], []
     started = time.time()
     for name in files:
-        print(f"{name:<24}", end="", flush=True)
+        print(f"{name:<30}", end="", flush=True)
         # UTF-8 majburiy: Windows'da chiqish quvuri (pipe) mahalliy kodirovkada
         # (cp1251) ochiladi va "→" kabi belgilar testni yiqitib yuboradi.
         env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")

@@ -205,8 +205,15 @@
 
   const REF = { products: [], counterparties: [], tanks: [], depots: [], lookups: [], norms: [] };
 
-  function tankByCode(code) {
-    return REF.tanks.find(t => t.code === String(code || '').trim()) || null;
+  /** Rezervuar kodi faqat baza ichida noyob: ikki bazada "R-1" bo'lishi
+   *  mumkin. Shuning uchun baza ham hisobga olinadi — aks holda boshqa
+   *  bazaning rezervuari tanlanib qolardi. */
+  function tankByCode(code, baseName) {
+    const c = String(code || '').trim();
+    const live = REF.tanks.filter(t => t.code === c && t.status === 'active');
+    const depotId = baseName ? depotIdByName(baseName) : null;
+    return (depotId != null ? live.find(t => t.depot_id === depotId) : null)
+        || live[0] || REF.tanks.find(t => t.code === c) || null;
   }
   function productByName(name) {
     const n = String(name || '').trim().toLowerCase();
@@ -236,15 +243,15 @@
       if (value === undefined || value === null || value === '') return;
 
       if (apiKey === '@tank') {
-        const tank = tankByCode(value);
+        const tank = tankByCode(value, obj.base);
         if (!tank) throw new Error(`"${value}" rezervuari spravochnikda topilmadi`);
         body.tank_id = tank.id;
         return;
       }
       if (apiKey === '@product') {
-        const product = productByName(value);
-        if (!product) throw new Error(`"${value}" nomenklaturasi spravochnikda topilmadi`);
-        body.product_id = product.id;
+        // Mahsulot yuborilmaydi: server uni rezervuardan oladi (T9B).
+        // Nom bo'yicha qidirish bir xil nomli yoki arxivlangan mahsulotda
+        // adashishi mumkin edi.
         return;
       }
       if (apiKey === '@counterparty') {
@@ -751,8 +758,10 @@
     const activeTanks = REF.tanks.filter(t => t.status === 'active');
     const localTanks = (refs.reservoirs || []).filter(o => txt(o.name));
     const freshProducts = (await request('/refs/products')).data;
+    // Tutuq belgilari (' ʻ ’ `) har xil yozilishi mumkin — bir xil deb olinadi
+    const norm = v => low(v).replace(/[\u2018\u2019\u02bb\u02bc`]/g, "'").replace(/\s+/g, ' ');
     const productIdByName = name => {
-      const p = freshProducts.find(x => low(x.name) === low(name));
+      const p = freshProducts.find(x => norm(x.name) === norm(name));
       return p ? p.id : null;
     };
     // Kalibrovka jadvalidagi o'lchovlar (nomi bo'yicha moslanadi)
@@ -766,7 +775,13 @@
       const depotId = depotIdByName(item.base);
       const capacity = Number(item.volume);
       const productId = item.product ? productIdByName(item.product) : null;
-      const existing = activeTanks.find(t => t.code === code);
+      if (item.product && !productId) {
+        // Avval jimgina o'tkazib yuborilardi va maydon yana bo'sh bo'lib qolardi
+        notes.push(`"${code}": "${item.product}" nomenklaturada topilmadi — mahsulot biriktirilmadi`);
+      }
+      // Rezervuar kodi faqat baza ichida noyob — bazasi bilan qidiramiz
+      const existing = activeTanks.find(t => t.code === code && t.depot_id === depotId)
+                    || activeTanks.find(t => t.code === code && depotId == null);
       const calib = calibByCode[code];
 
       if (existing) {
@@ -828,7 +843,9 @@
       }
     }
     for (const tank of activeTanks) {
-      if (localTanks.some(o => txt(o.name) === tank.code)) continue;
+      // Shu kod boshqa bazada ham bo'lishi mumkin — baza ham solishtiriladi
+      if (localTanks.some(o => txt(o.name) === tank.code
+          && [tank.depot_id, null].includes(depotIdByName(o.base)))) continue;
       await request(`/refs/tanks/${tank.id}`, {
         method: 'PATCH', body: JSON.stringify({ status: 'decommissioned' }),
       });
@@ -944,6 +961,12 @@
       obj[f.key] = v;
       if (f.required && !v) missing.push(f.label);
     }));
+    // Rezervuar tanlangan, lekin unga mahsulot biriktirilmagan — tushunarli xabar
+    if (obj.reservoir && 'nomenclature' in obj && !obj.nomenclature) {
+      toast("Rezervuarga mahsulot biriktirilmagan. Avval Ma'lumotnomalar - Rezervuarlar "
+            + "bo'limida mahsulot biriktiring", 'danger');
+      return;
+    }
     if (missing.length) { toast(`To'ldiring: ${missing.join(', ')}`, 'danger'); return; }
     if (cfg.onSave) cfg.onSave(obj);          // prototipning o'z hisob-kitobi
 
@@ -1050,52 +1073,9 @@
   window.apiLogout = function apiLogout() { setToken(null); };
   window.protoAttemptLogin = protoAttemptLogin;   // zaxira: eski mahalliy kirish
 
-  /* ------------------------------------------ rezervuar -> mahsulot bog'lanishi
-     Bir rezervuarda bir vaqtda bitta mahsulot turadi. Shuning uchun rezervuar
-     tanlanganda nomenklatura o'sha mahsulotga o'rnatiladi va o'zgartirilmaydi.
-     Server ham shu qoidani tekshiradi, bu yerda esa operator xato tanlashidan
-     oldin to'xtatiladi.                                                      */
-
-  const protoReservoirChange = window.onDocReservoirChange;
-
-  window.onDocReservoirChange = function onDocReservoirChange(docType) {
-    if (typeof protoReservoirChange === 'function') protoReservoirChange(docType);
-
-    const nomEl = document.getElementById(`f_${docType}_nomenclature`);
-    const resSel = document.getElementById(`f_${docType}_reservoir`);
-    const baseSel = document.getElementById(`f_${docType}_base`);
-    const hintId = `nomlock_${docType}`;
-    document.getElementById(hintId)?.remove();
-    if (!nomEl || !resSel) return;
-
-    const base = baseSel ? baseSel.value : '';
-    const code = resSel.value;
-    if (!base || !code) return;
-
-    const tank = (DB.refs.reservoirs || []).find(r => r.name === code && r.base === base);
-    if (!tank || !tank.product) {
-      nomEl.readOnly = false;
-      return;
-    }
-
-    // Mahsulot aniq: tanlovni shu bittaga qisqartiramiz
-    if (nomEl.tagName === 'SELECT') {
-      nomEl.innerHTML =
-        `<option value="${tank.product}" selected>${tank.product}</option>`;
-    } else {
-      nomEl.readOnly = true;
-    }
-    nomEl.value = tank.product;
-    nomEl.disabled = false;      // qiymat saqlanishi uchun bloklamaymiz
-    nomEl.style.pointerEvents = 'none';
-    nomEl.style.opacity = '0.85';
-
-    const hint = document.createElement('div');
-    hint.id = hintId;
-    hint.style.cssText = 'margin-top:4px;font-size:11.5px;color:var(--text-dim);';
-    hint.textContent = `${code} rezervuarida "${tank.product}" bor — mahsulot o'zgartirilmaydi`;
-    nomEl.parentElement?.appendChild(hint);
-  };
+  /* Rezervuar -> mahsulot bog'lanishi (T9B) prototipning o'zida:
+     index.html dagi nomenclatureOptionsHtml / onDocReservoirChange.
+     Avval bu yerda ikkinchi nusxasi bor edi — bitta qoida bitta joyda. */
 
   /* =======================================================================
      Smena moduli

@@ -137,8 +137,18 @@ qoldiq = oxirgi qo'lda o'lchov (sof og'irlik)
 
 **Rezervuar va mahsulot**
 
-Rezervuarga mahsulot biriktirilgan bo'lsa, hujjatda boshqa mahsulot
-ko'rsatilishi mumkin emas. Tekshiruv ikkala qatlamda: formada ham, serverda ham.
+Hujjat mahsuloti **rezervuardan olinadi** (`main.tank_product_id`). Formada
+nomenklatura avtomatik va qulflangan (`index.html`: `nomenclatureOptionsHtml`,
+`onDocReservoirChange`). Boshqa product_id yuborilsa — 422. Mahsuloti
+biriktirilmagan rezervuarga kirim ham, chiqim ham rad etiladi. Qoralamani
+boshqa bazaga ko'chirib bo'lmaydi. Mavjud ma'lumotni tekshirish:
+`api/check_tank_products.py` (faqat o'qiydi).
+
+**Operatorning ish bazasi**
+
+Operator hujjatni faqat **o'z ochiq smenasi bazasida** kiritadi
+(`main.operator_shift`), API orqali ham. Formada Neftbaza smena bazasi bilan
+to'ldiriladi va qulflanadi (`formLockedBase`). Admin bazani o'zi tanlaydi.
 
 **Rollar**
 
@@ -186,7 +196,7 @@ qaytariladi.
 ## 09.12.2026 da qabul qilingan qarorlar (9 ta vazifa rejasi)
 
 Reja: `Fluxo texnik audit va reja.docx`. Bosqichlar: 1) T8+T9A ✅,
-2) T9B+T3, 3) T4, 4) T2+T6+T7, 5) T1, 6) T5.
+2) T9B+T3 ✅, 3) T4, 4) T2+T6+T7, 5) T1, 6) T5.
 
 - S1: ko'p bazali operatorning "o'z bazasi" — ochiq smenasi turgan baza.
 - S2: operator o'z bazasidagi va umumiy spravochniklarni (kontragent,
