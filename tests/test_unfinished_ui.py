@@ -2,7 +2,7 @@
 
 Tekshiradi:
   * Boshqaruv panelida operator provodka kutayotgan va tasdiq kutayotgan
-    hujjatlarni ko'radi, "Provodka" tugmasi ishlaydi.
+    hujjatlarni ko'radi, "O'tkazma" tugmasi ishlaydi.
   * Shubhali hujjat tasdiqqa ketadi, sababi ko'rinadi; operatorda
     "Tasdiqlash" tugmasi yo'q, administratorda bor.
   * Jurnaldagi o'chirish tugmasi hujjatni serverda bekor qiladi
@@ -141,14 +141,14 @@ async def main():
             check(f"'{key}' ro'yxatda", docs[key]["number"] in text, text[:200])
         check("'yo'lda' holati ko'rinadi", "YO'LDA" in text.upper(), text[:300])
 
-        print("\n2. Provodka tugmasi")
-        await pg.click(f"#unfinished_card tr:has-text('{docs['oddiy']['number']}') button:has-text('Provodka')")
+        print("\n2. O'tkazma tugmasi")
+        await pg.click(f"#unfinished_card tr:has-text('{docs['oddiy']['number']}') button:has-text(\"O'tkazma\")")
         await pg.wait_for_timeout(1500)
         check("oddiy hujjat provodka qilindi", status_of(admin, docs["oddiy"]["document_id"]) == "posted")
         text = await pg.locator("#unfinished_card").inner_text()
         check("ro'yxatdan chiqdi", docs["oddiy"]["number"] not in text)
 
-        await pg.click(f"#unfinished_card tr:has-text('{docs['shubhali']['number']}') button:has-text('Provodka')")
+        await pg.click(f"#unfinished_card tr:has-text('{docs['shubhali']['number']}') button:has-text(\"O'tkazma\")")
         await pg.wait_for_timeout(1500)
         check("shubhali hujjat tasdiqqa ketdi",
               status_of(admin, docs["shubhali"]["document_id"]) == "pending_approval")

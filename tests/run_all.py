@@ -35,12 +35,13 @@ ORDER = [
     "test_users_ui.py",       # foydalanuvchilar interfeysi
     "test_shifts.py",         # smena: baza, shaxsiy parol, vaqtincha ochish (API)
     "test_shifts_ui.py",      # smena: interfeys orqali
-    "test_unfinished_ui.py",  # tugallanmagan hujjatlar, provodka, admin qarori, o'chirish
+    "test_unfinished_ui.py",  # tugallanmagan hujjatlar, o'tkazma, admin qarori, o'chirish
     "test_two_tabs_ui.py",    # bitta brauzerda admin va operator oynalari
     "test_refs_save_ui.py",   # spravochnik saqlash faqat o'zgarganini yuboradi
     "test_tank_volume.py",    # T8: rezervuar hajmi litrda, panel vizuali
     "test_capacity.py",       # T9A: sig'imdan ortiq kirim mutlaq taqiqlanadi
     "test_tank_nomenclature.py",  # T9B + T3: nomenklatura rezervuardan, baza smenadan
+    "test_workflow.py",       # T4: kim nimani ko'radi, o'tkazma, rad etish, parallel
 ]
 
 

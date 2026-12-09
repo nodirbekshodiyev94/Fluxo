@@ -179,6 +179,26 @@ shuning uchun yangi endpoint qo'shilganda himoya o'z-o'zidan ishlaydi.
 - Qoidalar `api/shifts.py` boshidagi izohda; `shift_writable()` — "smenaga
   hozir yozish mumkinmi" sharti, bitta joyda.
 
+**Hujjatlar jarayoni (T4)**
+
+- Holatlar: `draft` → `posted`; shubhali bo'lsa `draft` → `pending_approval`
+  → admin qarori. Qaror `discrepancy_approvals` jadvalida, yangi holat yo'q.
+- Tugallanmagan hujjat (qoralama, tasdiq kutayotgan) — **muallifning shaxsiy
+  ishi**: boshqa operator uni ro'yxatda, jurnalda ko'rmaydi; ochsa, o'tkazma,
+  tahrir yoki bekor qilsa — 404. Shart bitta joyda: `main.visible_to()` /
+  `hidden_from()`. O'tkazma va bekor qilinganlar baza doirasida hammaga ko'rinadi.
+- O'tkazmani **faqat muallif** qiladi (admin ham boshqaning qoralamasini
+  o'tkazma qilmaydi — 403). Admin boshqaning qoralamasini favqulodda bekor
+  qila oladi (S5) va o'z qoralamasini o'tkazma qiladi.
+- Admin tasdiqlasa — darhol o'tkazma (sig'im qayta tekshiriladi). Rad etsa —
+  hujjat `draft` bo'lib muallifga qaytadi, sababi `rejection_reason` maydonida
+  (oxirgi qaror rad etish bo'lsa). Operator tuzatib qayta o'tkazma qiladi yoki bekor qiladi.
+- Kartochka: operator — o'z tugallanmaganlari; admin — barcha tasdiq
+  kutayotganlar va o'z qoralamalari. Boshqalarning qoralamalari — jurnalda.
+- Audit: `document_posted`, `sent_for_approval`, `discrepancy_approved`,
+  `discrepancy_rejected`, `document_cancelled`, `document_updated` —
+  har birida `old_status`/`new_status`.
+
 **O'chirish o'rniga arxivlash**
 
 Neftbaza, nomenklatura, kontragent, rezervuar va foydalanuvchi **o'chirilmaydi**,
@@ -196,7 +216,7 @@ qaytariladi.
 ## 09.12.2026 da qabul qilingan qarorlar (9 ta vazifa rejasi)
 
 Reja: `Fluxo texnik audit va reja.docx`. Bosqichlar: 1) T8+T9A ✅,
-2) T9B+T3 ✅, 3) T4, 4) T2+T6+T7, 5) T1, 6) T5.
+2) T9B+T3 ✅, 3) T4 ✅, 4) T2+T6+T7, 5) T1, 6) T5.
 
 - S1: ko'p bazali operatorning "o'z bazasi" — ochiq smenasi turgan baza.
 - S2: operator o'z bazasidagi va umumiy spravochniklarni (kontragent,

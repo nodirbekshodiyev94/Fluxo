@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, create_model
 from pydantic.fields import FieldInfo
-from sqlalchemy import case, func, select, text
+from sqlalchemy import case, func, or_, select, text, true
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -298,6 +298,13 @@ async def post_document(document_id: int, session: AsyncSession = Depends(get_se
             scope = depot_scope(user)
             if scope is not None and doc.depot_id not in scope:
                 raise HTTPException(403, "Bu hujjat boshqa neftbazaga tegishli")
+            # O'tkazma — hujjat muallifining vazifasi (T4). Administrator
+            # boshqaning qoralamasini o'tkazma qilmaydi: u faqat shubhali
+            # hujjat bo'yicha qaror qiladi yoki favqulodda bekor qiladi (S5).
+            if doc.created_by != user.id:
+                if hidden_from(user, doc):
+                    raise HTTPException(404, f"{document_id} raqamli hujjat topilmadi")
+                raise HTTPException(403, "Hujjatni faqat uning muallifi o'tkazma qila oladi")
             if doc.status == PENDING_APPROVAL:
                 raise HTTPException(
                     409, f"{doc.number} hujjati administrator tasdig'ini kutmoqda. "
@@ -358,10 +365,18 @@ async def post_document(document_id: int, session: AsyncSession = Depends(get_se
                     user_id=user.id, entity="documents", entity_id=doc.id,
                     action=SENT_FOR_APPROVAL,
                     reason="; ".join(reasons)[:500],
-                    changes={"reasons": reasons, "warnings": warnings},
+                    changes={"old_status": DRAFT, "new_status": PENDING_APPROVAL,
+                             "reasons": reasons, "warnings": warnings},
                 ))
             else:
                 posted = await write_ledger(session, doc, lines)
+                # Har bir muhim holat o'zgarishi audit jurnalida (T4)
+                session.add(AuditLog(
+                    user_id=user.id, entity="documents", entity_id=doc.id,
+                    action="document_posted",
+                    changes={"old_status": DRAFT, "new_status": doc.status,
+                             "warnings": warnings},
+                ))
     except DBAPIError as error:
         # Baza qoidasi ishladi (masalan, yopilgan smena triggeri) — xabarni foydalanuvchiga qaytaramiz
         raise HTTPException(409, db_error_text(error))
@@ -820,6 +835,9 @@ async def update_document(document_id: int, data: DocumentPatchIn,   # type: ign
                 select(Document).where(Document.id == document_id).with_for_update())
             if doc is None:
                 raise HTTPException(404, f"{document_id} raqamli hujjat topilmadi")
+            if hidden_from(user, doc):
+                # Boshqa operatorning tugallanmagan hujjati (T4)
+                raise HTTPException(404, f"{document_id} raqamli hujjat topilmadi")
             if doc.status not in EDITABLE_STATUSES:
                 raise HTTPException(
                     409, f"{doc.number} hujjati '{doc.status}' holatida va tahrirlanmaydi. "
@@ -986,7 +1004,11 @@ async def decide_discrepancy(document_id: int, data: ApprovalIn,
                              admin: CurrentUser = Depends(require_admin)):
     """Tafovutli hujjat bo'yicha administrator qarori.
 
-    approved — hujjat darhol provodka qilinadi; rejected — hujjat bekor qilinadi (cancelled).
+    approved — hujjat darhol o'tkazma qilinadi (qaror S3). Sig'im kabi mutlaq
+    cheklovlar shu yerda ham qayta tekshiriladi.
+    rejected — hujjat sababi bilan muallifga QORALAMA bo'lib qaytadi (qaror S4):
+    mahsulot jismonan kelgan bo'lishi mumkin, hujjat yo'qolmasin. Operator
+    tuzatib qayta o'tkazma qiladi yoki o'zi bekor qiladi.
     Qaror discrepancy_approvals jadvaliga, iz esa audit_log'ga yoziladi.
     """
     reason = data.reason.strip()
@@ -1020,7 +1042,7 @@ async def decide_discrepancy(document_id: int, data: ApprovalIn,
             if data.decision == "approved":
                 posted = await write_ledger(session, doc, lines)
             else:
-                doc.status = "cancelled"
+                doc.status = DRAFT
                 posted = []
 
             session.add(AuditLog(
@@ -1089,6 +1111,8 @@ class DocumentDetailOut(BaseModel):
     lines: list[LineOut]
     #: Hujjat nima uchun administrator tasdig'iga yuborilgan (faqat pending_approval)
     approval_reasons: list[str] = []
+    #: Administrator rad etib qoralamaga qaytargan bo'lsa — uning sababi
+    rejection_reason: str | None = None
 
 
 @app.get("/documents", response_model=list[DocumentRowOut])
@@ -1139,6 +1163,7 @@ async def list_documents(
     scope = depot_scope(user)
     if scope is not None:
         stmt = stmt.where(Document.depot_id.in_(scope))
+    stmt = stmt.where(visible_to(user))
     if status:
         stmt = stmt.where(Document.status == status)
     if doc_type:
@@ -1159,6 +1184,46 @@ async def list_documents(
 
 #: Audit jurnalidagi amal: hujjat shubhali deb topilib tasdiqqa yuborildi
 SENT_FOR_APPROVAL = "sent_for_approval"
+
+
+def visible_to(user: CurrentUser):
+    """SQL sharti: foydalanuvchi ko'ra oladigan hujjatlar (T4).
+
+    Tugallanmagan hujjat (qoralama, tasdiq kutayotgan) muallifning shaxsiy
+    ishi: boshqa operatorlar uni ko'rmaydi va unga tegmaydi. O'tkazma
+    qilingan va bekor qilingan hujjatlar baza doirasida hammaga ko'rinadi.
+    Administrator hammasini ko'radi (qaror S5: favqulodda bekor qilish uchun).
+    """
+    if user.role == "admin":
+        return true()
+    return or_(Document.status.notin_(EDITABLE_STATUSES), Document.created_by == user.id)
+
+
+def hidden_from(user: CurrentUser, doc) -> bool:
+    """visible_to ning bitta hujjat uchun Python ko'rinishi."""
+    return (user.role != "admin" and doc.status in EDITABLE_STATUSES
+            and doc.created_by != user.id)
+
+
+async def load_rejections(session: AsyncSession,
+                          document_ids: list[int]) -> dict[int, str]:
+    """Administrator rad etib, qoralamaga qaytargan hujjatlar: id -> sabab.
+
+    Faqat hujjat bo'yicha OXIRGI qaror rad etish bo'lsa olinadi: operator
+    tuzatib qayta yuborgan va tasdiqlangan hujjatda eski sabab ko'rinmaydi.
+    """
+    if not document_ids:
+        return {}
+    rows = (await session.execute(
+        select(DiscrepancyApproval.document_id, DiscrepancyApproval.decision,
+               DiscrepancyApproval.reason)
+        .where(DiscrepancyApproval.document_id.in_(document_ids))
+        .order_by(DiscrepancyApproval.id)
+    )).all()
+    last: dict[int, tuple[str, str]] = {}
+    for doc_id, decision, reason in rows:
+        last[doc_id] = (decision, reason)
+    return {d: r for d, (dec, r) in last.items() if dec == "rejected"}
 
 
 async def load_approval_reasons(session: AsyncSession,
@@ -1185,7 +1250,8 @@ async def load_approval_reasons(session: AsyncSession,
 
 def build_detail(doc, line_rows, author: str, shift_status: str,
                  user: CurrentUser,
-                 approval_reasons: list[str] | None = None) -> DocumentDetailOut:
+                 approval_reasons: list[str] | None = None,
+                 rejection_reason: str | None = None) -> DocumentDetailOut:
     """Hujjat va uning qatorlaridan to'liq ko'rinish yig'adi.
 
     Bitta hujjat uchun ham, jurnal uchun ham shu funksiya ishlatiladi —
@@ -1233,6 +1299,7 @@ def build_detail(doc, line_rows, author: str, shift_status: str,
         fields={k: v for k, v in values.items() if v is not None},
         lines=lines,
         approval_reasons=approval_reasons or [],
+        rejection_reason=rejection_reason if doc.status == DRAFT else None,
     )
 
 
@@ -1255,6 +1322,7 @@ async def documents_journal(
     scope = depot_scope(user)
     if scope is not None:
         base = base.where(Document.depot_id.in_(scope))
+    base = base.where(visible_to(user))
     recent = (await session.execute(
         base.order_by(Document.doc_date.desc(), Document.id.desc()).limit(limit))).all()
     # Tugallanmagan hujjatlar limitdan qat'i nazar har doim keladi: ular
@@ -1284,8 +1352,11 @@ async def documents_journal(
 
     reasons = await load_approval_reasons(
         session, [r.Document.id for r in rows if r.Document.status == PENDING_APPROVAL])
+    rejections = await load_rejections(
+        session, [r.Document.id for r in rows if r.Document.status == DRAFT])
     return [build_detail(r.Document, by_document.get(r.Document.id, []),
-                         r.author, r.shift_status, user, reasons.get(r.Document.id))
+                         r.author, r.shift_status, user, reasons.get(r.Document.id),
+                         rejections.get(r.Document.id))
             for r in rows]
 
 
@@ -1307,6 +1378,9 @@ async def get_document(document_id: int,
     scope = depot_scope(user)
     if scope is not None and doc.depot_id not in scope:
         raise HTTPException(403, "Bu hujjat boshqa neftbazaga tegishli")
+    if hidden_from(user, doc):
+        # Boshqa operatorning tugallanmagan hujjati — borligini ham oshkor qilmaymiz
+        raise HTTPException(404, f"{document_id} raqamli hujjat topilmadi")
 
     line_rows = (await session.execute(
         select(DocumentLine, Tank.code.label("tank"))
@@ -1317,8 +1391,9 @@ async def get_document(document_id: int,
 
     reasons = await load_approval_reasons(
         session, [doc.id] if doc.status == PENDING_APPROVAL else [])
+    rejections = await load_rejections(session, [doc.id] if doc.status == DRAFT else [])
     return build_detail(doc, line_rows, row.author, row.shift_status, user,
-                        reasons.get(doc.id))
+                        reasons.get(doc.id), rejections.get(doc.id))
 
 
 # ---------------------------------------------------------------------------
@@ -1351,7 +1426,8 @@ async def cancel_document(document_id: int, data: CancelIn,
     o'zgartirilmaydi (uning o'rniga storno yozuvi kiritiladi), tafovut kutayotgan
     hujjat esa administrator qarori orqali hal qilinadi.
 
-    Bekor qilishga hujjat muallifi yoki administrator haqli.
+    Bekor qilishga hujjat muallifi yoki administrator haqli (administrator —
+    favqulodda holatda, qaror S5). Boshqa operator hujjatni umuman ko'rmaydi.
     """
     reason = data.reason.strip()
     if len(reason) < 5:
@@ -1367,6 +1443,8 @@ async def cancel_document(document_id: int, data: CancelIn,
             scope = depot_scope(user)
             if scope is not None and doc.depot_id not in scope:
                 raise HTTPException(403, "Bu hujjat boshqa neftbazaga tegishli")
+            if hidden_from(user, doc):
+                raise HTTPException(404, f"{document_id} raqamli hujjat topilmadi")
             if doc.status == "pending_approval":
                 raise HTTPException(
                     409,

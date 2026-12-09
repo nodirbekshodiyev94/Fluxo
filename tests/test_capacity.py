@@ -95,7 +95,9 @@ st, r = call("POST", f"/documents/{d4}/approval", admin,
 check("tasdiqlashda ham 409 (9500 + 900 > 10000)", st == 409, f"{st} {r}")
 st, detail = call("GET", f"/documents/{d4}", admin)
 check("hujjat tasdiq kutishda qoldi", detail.get("status") == "pending_approval", detail.get("status"))
-call("POST", f"/documents/{d4}/approval", admin, {"decision": "rejected", "reason": "Test: sig'maydi"})
+st, r = call("POST", f"/documents/{d4}/approval", admin, {"decision": "rejected", "reason": "Test: sig'maydi"})
+check("rad etilgan hujjat qoralamaga qaytdi (S4)", st == 200 and r.get("status") == "draft", f"{st} {r}")
+call("POST", f"/documents/{d4}/cancel", admin, {"reason": "Test: tozalash"})
 
 print("\n5. Roppa-rosa 100% — sig'adi (shubhali)")
 d6 = create(admin, tid, 500, f"TTN-S6-{SUF}")            # 10000 l = 100%

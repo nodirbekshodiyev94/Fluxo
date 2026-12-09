@@ -297,6 +297,7 @@
       shiftId: detail.shift_id,
       editable: detail.editable,
       approvalReasons: detail.approval_reasons || [],
+      rejectionReason: detail.rejection_reason || null,
       cargoApi: (detail.fields || {}).cargo_status || null,
     };
 
@@ -1001,7 +1002,7 @@
     const rec = DB.docs[docType].find(d => d.id === String(id));
     if (!rec) { toast('Hujjat topilmadi — sahifani yangilang', 'danger'); return; }
     if (rec.status === 'posted') {
-      toast("Provodka qilingan hujjat o'chirilmaydi — u qoldiqqa yozilgan. "
+      toast("O'tkazma qilingan hujjat o'chirilmaydi — u qoldiqqa yozilgan. "
             + "Xato bo'lsa, administratorga murojaat qiling", 'danger');
       return;
     }
@@ -1269,15 +1270,15 @@
   }
 
   /* =======================================================================
-     Tugallanmagan hujjatlar: provodka kutayotgan va tasdiq kutayotgan
+     Tugallanmagan hujjatlar: o'tkazma kutayotgan va tasdiq kutayotgan
      -----------------------------------------------------------------------
-     Serverda hujjat ikki bosqichda o'tadi: saqlash (qoralama) va provodka.
-     Prototipda provodka bosqichi yo'q edi, shuning uchun saqlangan hujjatlar
+     Serverda hujjat ikki bosqichda o'tadi: saqlash (qoralama) va o'tkazma.
+     Prototipda o'tkazma bosqichi yo'q edi, shuning uchun saqlangan hujjatlar
      qoralama bo'lib qolib, smenani yopishga yo'l qo'ymasdi va operator
      qaysi hujjat to'xtab turganini ko'ra olmasdi.
 
      Boshqaruv paneliga "Tugallanmagan hujjatlar" kartochkasi qo'shiladi:
-       * qoralama        → operator "Provodka" bosadi;
+       * qoralama        → muallif "O'tkazma" bosadi;
        * yuk yo'lda      → avval fakt kiritiladi ("Ochish");
        * tasdiq kutmoqda → sababi ko'rinadi, administrator "Tasdiqlash"
                            yoki "Rad etish" bosadi (rad etilgan hujjat
@@ -1290,12 +1291,23 @@
     return (DB.docs[docType] || []).find(d => d.id === String(id)) || null;
   }
 
+  /** Kartochkada kim nimani ko'radi (T4):
+   *   operator — o'z qoralamalari va tasdiq kutayotganlari (boshqalarnikini
+   *              server umuman bermaydi);
+   *   admin    — barcha tasdiq kutayotganlar va o'z qoralamalari. Boshqalarning
+   *              oddiy qoralamalari kartochkada yo'q, jurnalda bor (qaror S5). */
+  function showInCard(doc) {
+    if (!UNFINISHED.includes(doc.status)) return false;
+    if (!isAdmin() || doc.status === 'pending_approval') return true;
+    return !!ME && doc.createdBy === ME.full_name;
+  }
+
   /** Barcha turlardagi tugallanmagan hujjatlar, yangisi yuqorida. */
   function unfinishedDocs() {
     const list = [];
     Object.keys(OPERATION_BY_TYPE).forEach(docType => {
       (DB.docs[docType] || []).forEach(d => {
-        if (UNFINISHED.includes(d.status)) list.push({ docType, doc: d });
+        if (showInCard(d)) list.push({ docType, doc: d });
       });
     });
     // Tasdiq kutayotganlar birinchi — ular boshqa odamning qarorini talab qiladi
@@ -1311,9 +1323,12 @@
       return ["Tasdiq kutmoqda", 'out', "Administrator qarori kerak"];
     }
     if (doc.cargoApi === 'on_road') {
-      return ["Yuk yo'lda", 'mid', "Yetib kelgach, faktni kiritib provodka qiling"];
+      return ["Yuk yo'lda", 'mid', "Yetib kelgach, faktni kiritib o'tkazma qiling"];
     }
-    return ["Provodka kutmoqda", 'mid', "Tekshirib, provodka qiling"];
+    if (doc.rejectionReason) {
+      return ["Rad etildi", 'out', "Tuzatib, qayta o'tkazma qiling yoki bekor qiling"];
+    }
+    return ["O'tkazma kutmoqda", 'mid', "Tekshirib, o'tkazma qiling"];
   }
 
   function unfinishedActions(docType, doc) {
@@ -1333,7 +1348,7 @@
       return open;   // operator hujjatni tuzatsa, u qayta qoralamaga o'tadi
     }
     if (doc.cargoApi === 'on_road') return open;
-    return `<button class="btn sm primary" onclick="postDoc(${args})">Provodka</button>${open}`;
+    return `<button class="btn sm primary" onclick="postDoc(${args})">O'tkazma</button>${open}`;
   }
 
   function renderUnfinishedCard() {
@@ -1348,7 +1363,10 @@
       const reasons = (doc.approvalReasons || []).length
         ? `<div class="hint" style="margin-top:4px;white-space:normal;">${doc.approvalReasons.map(esc).join('<br>')}</div>`
         : (doc.status === 'pending_approval'
-            ? `<div class="hint" style="margin-top:4px;">Sababi saqlanmagan (eski hujjat)</div>` : '');
+            ? `<div class="hint" style="margin-top:4px;">Sababi saqlanmagan (eski hujjat)</div>`
+            : (doc.rejectionReason
+                ? `<div class="hint" style="margin-top:4px;white-space:normal;color:var(--danger);">Administrator: ${esc(doc.rejectionReason)}</div>`
+                : ''));
       return `<tr>
         <td><div style="white-space:nowrap;font-family:var(--font-mono);">${esc(doc.docNumber || '—')}</div>
             <div class="hint">${esc(TYPE_LABELS[docType] || docType)} · ${fmtDate(doc.opDate)}</div></td>
@@ -1364,12 +1382,12 @@
 
     const who = isAdmin()
       ? "Tasdiq kutayotgan hujjatlar bo'yicha qaror qiling."
-      : "Smena yopilishi uchun har biri provodka qilinishi yoki bekor qilinishi kerak.";
+      : "Smena yopilishi uchun har biri o'tkazma qilinishi yoki bekor qilinishi kerak.";
     return `
       <div class="card" id="unfinished_card" style="margin-bottom:16px;">
         <div class="cardhead"><div>
           <h2>${ICON_CLOCK} Tugallanmagan hujjatlar</h2>
-          <div class="sub">Provodka kutmoqda: <b>${drafts}</b> &nbsp;·&nbsp; Tasdiq kutmoqda: <b>${pending}</b> &nbsp;·&nbsp; ${who}</div>
+          <div class="sub">O'tkazma kutmoqda: <b>${drafts}</b> &nbsp;·&nbsp; Tasdiq kutmoqda: <b>${pending}</b> &nbsp;·&nbsp; ${who}</div>
         </div></div>
         <div class="tablewrap"><table class="datatable">
           <thead><tr><th>Hujjat</th><th>Baza</th><th>Nomenklatura</th>
@@ -1401,7 +1419,7 @@
     editDoc(docType, doc.id);
   };
 
-  /** Qoralamani provodka qiladi. Shubhali bo'lsa server uni tasdiqqa yuboradi. */
+  /** Qoralamani o'tkazma qiladi. Shubhali bo'lsa server uni tasdiqqa yuboradi. */
   window.postDoc = async function postDoc(docType, id) {
     const doc = findDoc(docType, id);
     if (!doc) { toast('Hujjat topilmadi — sahifani yangilang', 'danger'); return; }
@@ -1411,7 +1429,7 @@
         toast(`${data.number}: tizim shubhali deb topdi — administrator tasdig'iga yuborildi. `
               + (data.reasons || []).join('; '), 'danger');
       } else {
-        toast(`${data.number} provodka qilindi`);
+        toast(`${data.number} o'tkazma qilindi`);
         (data.warnings || []).forEach(w => toast(w, 'danger'));   // masalan, dalolatnoma kerak
       }
     } catch (error) { toast(error.message, 'danger'); }
@@ -1419,13 +1437,14 @@
     renderRoute();
   };
 
-  /** Administrator qarori: approved — provodka, rejected — hujjat bekor qilinadi. */
+  /** Administrator qarori: approved — o'tkazma; rejected — muallifga qoralama
+   *  bo'lib qaytadi (qaror S4). */
   window.decideDoc = async function decideDoc(docType, id, decision) {
     const doc = findDoc(docType, id);
     if (!doc) { toast('Hujjat topilmadi — sahifani yangilang', 'danger'); return; }
     const question = decision === 'approved'
       ? `${doc.docNumber} — tasdiqlash sababi (kamida 5 belgi):`
-      : `${doc.docNumber} — rad etish sababi (kamida 5 belgi). Hujjat bekor qilinadi:`;
+      : `${doc.docNumber} — rad etish sababi (kamida 5 belgi). Hujjat operatorga qoralama bo'lib qaytadi:`;
     const reason = prompt(question);
     if (reason === null) return;
     if (reason.trim().length < 5) { toast('Sabab juda qisqa', 'danger'); return; }
@@ -1434,8 +1453,8 @@
         method: 'POST', body: JSON.stringify({ decision, reason: reason.trim() }),
       });
       toast(decision === 'approved'
-        ? `${doc.docNumber} tasdiqlandi va provodka qilindi`
-        : `${doc.docNumber} rad etildi va bekor qilindi`, decision === 'approved' ? 'ok' : 'danger');
+        ? `${doc.docNumber} tasdiqlandi va o'tkazma qilindi`
+        : `${doc.docNumber} rad etildi — operatorga qaytarildi`, decision === 'approved' ? 'ok' : 'danger');
     } catch (error) { toast(error.message, 'danger'); }
     await window.loadDB();
     renderRoute();
