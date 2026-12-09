@@ -401,13 +401,13 @@
     DB.refs = DB.refs || {};
     const bases = REF.depots.filter(d => d.is_active).map(d => d.name);
     DB.refs.bases = bases;
-    const fallbackBase = bases[0] || '';
 
-    // Nomenklatura. Neftbazasi ko'rsatilmagan mahsulot birinchi bazaga
-    // biriktiriladi — aks holda ro'yxat bazaga ko'ra filtrlanganda ko'rinmaydi.
+    // Nomenklatura. Bazasiz (umumiy) mahsulot bazasiz qoladi (base: '') va
+    // barcha bazalarda ko'rinadi. Avval u "birinchi bazaga" yozib qo'yilardi
+    // va keyingi saqlashda serverda ham shu bazaga biriktirilib ketardi (S2).
     DB.refs.nomenclature = REF.products
       .filter(p => p.is_active !== false)
-      .map(p => ({ id: p.id, name: p.name, base: depotName(p.depot_id) || fallbackBase }));
+      .map(p => ({ id: String(p.id), name: p.name, base: depotName(p.depot_id) || '' }));
 
     DB.refs.contractors = REF.counterparties
       .filter(c => c.is_active !== false)
@@ -666,28 +666,38 @@
     REF.depots = (await request('/refs/depots')).data;
 
     // ---------- nomenklatura ----------
+    // Mahsulot avval id bo'yicha, keyin nom + baza bo'yicha taniladi. Umumiy
+    // (bazasiz) mahsulot hech qachon bazaga biriktirilmaydi; bazadan bazaga
+    // ko'chirish faqat ikkala tomonda ham baza bo'lsa. Har bir so'rov alohida:
+    // bitta rad javobi (masalan, boshqa baza — 403) qolganlarini to'xtatmaydi.
     const productCodes = new Set(REF.products.map(p => p.code_1c));
     const activeProducts = REF.products.filter(p => p.is_active !== false);
     const localNomen = (refs.nomenclature || []).filter(o => txt(o.name));
+    const matched = new Set();
     for (const item of localNomen) {
       const name = txt(item.name);
-      const depotId = depotIdByName(item.base);
-      const existing = activeProducts.find(p => low(p.name) === low(name));
+      const depotId = item.base ? depotIdByName(item.base) : null;
+      const existing = activeProducts.find(p => String(p.id) === String(item.id))
+        || activeProducts.find(p => low(p.name) === low(name) && (p.depot_id === depotId || p.depot_id == null));
       if (existing) {
-        // Baza biriktirilmagan bo'lsa to'ldiramiz
-        if (depotId && existing.depot_id !== depotId) {
-          await request(`/refs/products/${existing.id}`, {
-            method: 'PATCH', body: JSON.stringify({ depot_id: depotId }),
-          });
+        matched.add(existing.id);
+        const patch = {};
+        if (low(existing.name) !== low(name)) patch.name = name;           // qayta nomlash
+        if (depotId && existing.depot_id != null && existing.depot_id !== depotId) patch.depot_id = depotId;
+        if (Object.keys(patch).length) {
+          await attempt(`"${name}" nomenklaturasi`, () => request(`/refs/products/${existing.id}`, {
+            method: 'PATCH', body: JSON.stringify(patch),
+          }));
         }
         continue;
       }
-      const archived = REF.products.find(p => p.is_active === false && low(p.name) === low(name));
-      if (archived) {                      // arxivdan qaytaramiz
-        await request(`/refs/products/${archived.id}`, {
-          method: 'PATCH',
-          body: JSON.stringify({ is_active: true, depot_id: depotId }),
-        });
+      const archived = REF.products.find(p => p.is_active === false && low(p.name) === low(name)
+        && (p.depot_id === depotId || p.depot_id == null));
+      if (archived) {                      // arxivdan qaytaramiz (server: faqat admin)
+        matched.add(archived.id);
+        await attempt(`"${name}" nomenklaturasi`, () => request(`/refs/products/${archived.id}`, {
+          method: 'PATCH', body: JSON.stringify({ is_active: true }),
+        }));
         continue;
       }
       const added = await attempt(`"${name}" nomenklaturasi`, () =>
@@ -704,11 +714,12 @@
       }
     }
     for (const product of activeProducts) {
-      if (localNomen.some(o => low(o.name) === low(product.name))) continue;
-      await request(`/refs/products/${product.id}`, {
-        method: 'PATCH', body: JSON.stringify({ is_active: false }),
-      });
-      notes.push(`"${product.name}" arxivga olindi — eski hujjatlarda saqlanib qoladi`);
+      if (matched.has(product.id)) continue;
+      const archivedOk = await attempt(`"${product.name}" nomenklaturasi`, () =>
+        request(`/refs/products/${product.id}`, {
+          method: 'PATCH', body: JSON.stringify({ is_active: false }),
+        }));
+      if (archivedOk) notes.push(`"${product.name}" arxivga olindi — eski hujjatlarda saqlanib qoladi`);
     }
 
     // ---------- kontragentlar ----------
@@ -761,8 +772,12 @@
     const freshProducts = (await request('/refs/products')).data;
     // Tutuq belgilari (' ʻ ’ `) har xil yozilishi mumkin — bir xil deb olinadi
     const norm = v => low(v).replace(/[\u2018\u2019\u02bb\u02bc`]/g, "'").replace(/\s+/g, ' ');
-    const productIdByName = name => {
-      const p = freshProducts.find(x => norm(x.name) === norm(name));
+    // Nom bazalarda takrorlanishi mumkin: avval rezervuar bazasiniki, keyin
+    // umumiy (bazasiz). Boshqa bazaning mahsuloti olinmaydi — server uni
+    // baribir rad etadi (qaror S14).
+    const productIdByName = (name, depotId) => {
+      const same = freshProducts.filter(x => norm(x.name) === norm(name) && x.is_active !== false);
+      const p = same.find(x => x.depot_id === depotId) || same.find(x => x.depot_id == null);
       return p ? p.id : null;
     };
     // Kalibrovka jadvalidagi o'lchovlar (nomi bo'yicha moslanadi)
@@ -775,7 +790,7 @@
       const code = txt(item.name);
       const depotId = depotIdByName(item.base);
       const capacity = Number(item.volume);
-      const productId = item.product ? productIdByName(item.product) : null;
+      const productId = item.product ? productIdByName(item.product, depotId) : null;
       if (item.product && !productId) {
         // Avval jimgina o'tkazib yuborilardi va maydon yana bo'sh bo'lib qolardi
         notes.push(`"${code}": "${item.product}" nomenklaturada topilmadi — mahsulot biriktirilmadi`);
@@ -789,7 +804,11 @@
         const patch = {};
         if (capacity > 0 && Number(existing.capacity_l) !== capacity) patch.capacity_l = capacity;
         if (txt(item.kind) && existing.kind !== txt(item.kind)) patch.kind = txt(item.kind);
-        if (productId && existing.product_id !== productId) patch.product_id = productId;
+        // Nom o'zgarmagan bo'lsa mahsulotga tegmaymiz: bir xil nomli mahsulot
+        // bir nechta bazada bo'lishi mumkin va id bo'yicha "farq" ko'rinib,
+        // o'zgarishsiz saqlashda ham PATCH ketib qolardi.
+        if (productId && existing.product_id !== productId
+            && norm(existing.product || '') !== norm(item.product)) patch.product_id = productId;
 
         // O'lchov o'zgargan bo'lsa serverga yuboramiz: server qoldiqni
         // shu qiymatdan boshlab qayta hisoblaydi.
@@ -895,24 +914,43 @@
     }
 
     // ---------- me'yoriy yo'qotish ----------
-    for (const item of (refs.normPotr || [])) {
-      const product = freshProducts.find(p => low(p.name) === low(item.nomenclature));
+    // Mahsulot nomi bazalarda takrorlanishi mumkin: avval shu bazaniki,
+    // bo'lmasa umumiy (bazasiz) mahsulot olinadi (qaror S14).
+    const normProduct = (name, depotId) => {
+      const same = freshProducts.filter(p => low(p.name) === low(name));
+      return same.find(p => p.depot_id === depotId) || same.find(p => p.depot_id == null) || null;
+    };
+    const localNorms = refs.normPotr || [];
+    for (const item of localNorms) {
+      const depotId = depotIdByName(item.base);
+      const product = normProduct(item.nomenclature, depotId);
       if (!product) { notes.push(`Me'yor uchun "${item.nomenclature}" topilmadi`); continue; }
       const percent = Number(item.percent);
       if (!Number.isFinite(percent)) continue;
       // O'zgarmagan me'yor qayta yuborilmaydi. Avval har saqlashda (masalan,
       // rezervuar arxivlanganda ham) barcha me'yorlar qayta yozilardi va
       // audit jurnalida keraksiz "o'zgardi" yozuvlari to'planardi.
-      const depotId = depotIdByName(item.base);
       const same = depotId != null && (REF.norms || []).some(n =>
         n.product_id === product.id && n.depot_id === depotId && Number(n.percent) === percent);
       if (same) continue;
-      await request('/refs/loss-norms', {
+      await attempt(`Me'yor "${item.nomenclature}"`, () => request('/refs/loss-norms', {
         method: 'PUT',
-        body: JSON.stringify({
-          product_id: product.id, percent, depot_id: depotIdByName(item.base),
-        }),
+        body: JSON.stringify({ product_id: product.id, percent, depot_id: depotId }),
+      }));
+    }
+    // T6: ro'yxatdan olib tashlangan me'yor serverda arxivlanadi. Avval
+    // DELETE yuborilmasdi — o'chirilgan me'yor keyingi yuklashda qaytib chiqardi.
+    for (const n of (REF.norms || [])) {
+      // Mahsulot id bo'yicha solishtiriladi: nomenklatura shu saqlashda qayta
+      // nomlangan bo'lsa ham me'yor "yo'qolgan" deb arxivlanib ketmaydi.
+      const kept = localNorms.some(item => {
+        const depotId = depotIdByName(item.base);
+        const product = normProduct(item.nomenclature, depotId);
+        return depotId === n.depot_id && product && product.id === n.product_id;
       });
+      if (kept) continue;
+      await attempt(`Me'yor "${n.product}"`, () =>
+        request(`/refs/loss-norms/${n.id}`, { method: 'DELETE' }));
     }
   }
 

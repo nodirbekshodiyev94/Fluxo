@@ -1,6 +1,8 @@
 """Spravochniklar: mahsulotlar, kontragentlar, rezervuarlar va kalibrovka jadvali.
 
-O'qish barcha foydalanuvchilarga ochiq, o'zgartirish faqat administratorga.
+O'qish barcha foydalanuvchilarga ochiq. Yozish: administrator — hamma joyda,
+operator — ochiq smenasi bazasida va umumiy spravochniklarda (T2, qoidalar
+ref_rights.py da). Neftbazalarning o'zi va arxivdan tiklash — faqat admin.
 Spravochnik yozuvlari o'chirilmaydi: ular hujjatlarga bog'langan, shuning uchun
 faqat tahrirlanadi (rezervuar esa 'decommissioned' holatiga o'tkaziladi).
 """
@@ -19,6 +21,9 @@ from auth import CurrentUser, get_current_user, require_admin
 from balance import tank_balance as balance_of
 from common import apply_depot_filter, db_error_text, depot_scope, resolve_depot
 from database import get_session
+from doc_spec import MeasurementError, solve_mass_volume_density
+from ref_rights import (check_record_depot, check_restore, product_for_depot,
+                        target_depot, writer_depot)
 from models import (AuditLog, Counterparty, Depot, LookupValue, LossNorm, Product,
                     Tank, TankCalibration, MovementLedger,)
 
@@ -72,9 +77,13 @@ async def list_products(session: AsyncSession = Depends(get_session),
 @router.post("/products", response_model=ProductOut, status_code=201)
 async def create_product(data: ProductIn,
                          session: AsyncSession = Depends(get_session),
-                         admin: CurrentUser = Depends(require_admin)):
+                         admin: CurrentUser = Depends(get_current_user)):
     try:
         async with session.begin():
+            # Bazasiz (umumiy) mahsulot — S2; bazaga bog'langani — faqat o'z bazasi
+            await writer_depot(session, admin)
+            if data.depot_id is not None:
+                data.depot_id = await target_depot(session, admin, data.depot_id)
             product = Product(code_1c=data.code_1c.strip(), name=data.name.strip(),
                               density=data.density, depot_id=data.depot_id)
             session.add(product)
@@ -92,7 +101,7 @@ async def create_product(data: ProductIn,
 @router.patch("/products/{product_id}", response_model=ProductOut)
 async def update_product(product_id: int, data: ProductPatch,
                          session: AsyncSession = Depends(get_session),
-                         admin: CurrentUser = Depends(require_admin)):
+                         admin: CurrentUser = Depends(get_current_user)):
     """Mahsulot nomi yoki zichligini o'zgartiradi.
 
     Diqqat: zichlik o'zgarishi eski hujjatlarga ta'sir qilmaydi — ular provodka
@@ -104,6 +113,11 @@ async def update_product(product_id: int, data: ProductPatch,
                 select(Product).where(Product.id == product_id).with_for_update())
             if product is None:
                 raise HTTPException(404, f"{product_id} raqamli mahsulot topilmadi")
+            await check_record_depot(session, admin, product.depot_id, f"\"{product.name}\" mahsuloti")
+            if data.depot_id is not None and data.depot_id != product.depot_id:
+                data.depot_id = await target_depot(session, admin, data.depot_id)
+            if data.is_active is not None:
+                check_restore(admin, product.is_active, data.is_active)
             changes = {}
             if data.name is not None and data.name.strip() != product.name:
                 changes["name"] = {"old": product.name, "new": data.name.strip()}
@@ -181,10 +195,11 @@ async def list_counterparties(kind: str | None = None,
 @router.post("/counterparties", response_model=CounterpartyOut, status_code=201)
 async def create_counterparty(data: CounterpartyIn,
                               session: AsyncSession = Depends(get_session),
-                              admin: CurrentUser = Depends(require_admin)):
+                              admin: CurrentUser = Depends(get_current_user)):
     check_kind(data.kind)
     try:
         async with session.begin():
+            await writer_depot(session, admin)          # umumiy spravochnik (S2)
             item = Counterparty(code_1c=data.code_1c.strip(), name=data.name.strip(),
                                 inn=data.inn, kind=data.kind)
             session.add(item)
@@ -200,10 +215,11 @@ async def create_counterparty(data: CounterpartyIn,
 @router.patch("/counterparties/{counterparty_id}", response_model=CounterpartyOut)
 async def update_counterparty(counterparty_id: int, data: CounterpartyPatch,
                               session: AsyncSession = Depends(get_session),
-                              admin: CurrentUser = Depends(require_admin)):
+                              admin: CurrentUser = Depends(get_current_user)):
     check_kind(data.kind)
     try:
         async with session.begin():
+            await writer_depot(session, admin)          # umumiy spravochnik (S2)
             item = await session.scalar(
                 select(Counterparty).where(Counterparty.id == counterparty_id).with_for_update())
             if item is None:
@@ -216,6 +232,12 @@ async def update_counterparty(counterparty_id: int, data: CounterpartyPatch,
                     if value != getattr(item, field):
                         changes[field] = {"old": getattr(item, field), "new": value}
                         setattr(item, field, value)
+            # Arxivlash: avval maydon qabul qilinardi-yu, saqlanmasdi —
+            # kontragent "o'chirilgach" keyingi yuklashda qaytib chiqardi.
+            if data.is_active is not None and data.is_active != item.is_active:
+                check_restore(admin, item.is_active, data.is_active)
+                changes["is_active"] = {"old": item.is_active, "new": data.is_active}
+                item.is_active = data.is_active
             if changes:
                 session.add(audit(admin, "counterparties", item.id,
                                   "counterparty_updated", changes))
@@ -249,9 +271,10 @@ class TankMeasurementIn(BaseModel):
     """
     level_cm: Decimal | None = Field(default=None, ge=0, description="Umumiy sath, sm")
     volume_l: Decimal | None = Field(default=None, ge=0, description="Umumiy hajm, litr")
-    net_l: Decimal | None = Field(default=None, ge=0, description="Sof hajm, litr")
-    net_kg: Decimal | None = Field(default=None, ge=0, description="Sof og'irlik, kg")
-    density: Decimal | None = Field(default=None, gt=0, lt=10, description="Zichlik, kg/l")
+    # Chegaralarni solve_mass_volume_density tekshiradi — tushunarli xabar bilan (T7)
+    net_l: Decimal | None = Field(default=None, description="Sof hajm, litr")
+    net_kg: Decimal | None = Field(default=None, description="Sof og'irlik, kg")
+    density: Decimal | None = Field(default=None, description="Zichlik, kg/l")
 
 
 class TankPatch(BaseModel):
@@ -341,15 +364,12 @@ async def list_tanks(depot_id: int | None = None,
 @router.post("/tanks", response_model=TankRefOut, status_code=201)
 async def create_tank(data: TankIn,
                       session: AsyncSession = Depends(get_session),
-                      admin: CurrentUser = Depends(require_admin)):
+                      admin: CurrentUser = Depends(get_current_user)):
     try:
         async with session.begin():
-            depot_id = await resolve_depot(session, admin, data.depot_id)
+            depot_id = await target_depot(session, admin, data.depot_id)
             if data.product_id is not None:
-                exists = await session.scalar(
-                    select(Product.id).where(Product.id == data.product_id))
-                if exists is None:
-                    raise HTTPException(404, f"{data.product_id} raqamli mahsulot topilmadi")
+                await product_for_depot(session, data.product_id, depot_id)
             tank = Tank(depot_id=depot_id, code=data.code.strip(),
                         capacity_l=data.capacity_l, product_id=data.product_id,
                         kind=(data.kind or None),
@@ -368,7 +388,7 @@ async def create_tank(data: TankIn,
 @router.patch("/tanks/{tank_id}", response_model=TankRefOut)
 async def update_tank(tank_id: int, data: TankPatch,
                       session: AsyncSession = Depends(get_session),
-                      admin: CurrentUser = Depends(require_admin)):
+                      admin: CurrentUser = Depends(get_current_user)):
     if data.status is not None and data.status not in TANK_STATUSES:
         raise HTTPException(422, f"status quyidagilardan biri: {', '.join(TANK_STATUSES)}")
     try:
@@ -380,16 +400,18 @@ async def update_tank(tank_id: int, data: TankPatch,
             scope = depot_scope(admin)
             if scope is not None and tank.depot_id not in scope:
                 raise HTTPException(403, "Bu rezervuar boshqa neftbazaga tegishli")
+            await check_record_depot(session, admin, tank.depot_id, f"{tank.code} rezervuari")
+            if data.status is not None:
+                # Hisobdan chiqarilgan rezervuarni qaytarish — arxivdan tiklash (S2)
+                check_restore(admin, tank.status != "decommissioned",
+                              data.status != "decommissioned")
 
             changes = {}
             if data.capacity_l is not None and data.capacity_l != tank.capacity_l:
                 changes["capacity_l"] = {"old": str(tank.capacity_l), "new": str(data.capacity_l)}
                 tank.capacity_l = data.capacity_l
             if data.product_id is not None and data.product_id != tank.product_id:
-                exists = await session.scalar(
-                    select(Product.id).where(Product.id == data.product_id))
-                if exists is None:
-                    raise HTTPException(404, f"{data.product_id} raqamli mahsulot topilmadi")
+                await product_for_depot(session, data.product_id, tank.depot_id)
                 changes["product_id"] = {"old": tank.product_id, "new": data.product_id}
                 tank.product_id = data.product_id
             if data.kind is not None and data.kind != tank.kind:
@@ -407,18 +429,19 @@ async def update_tank(tank_id: int, data: TankPatch,
                 # Qo'lda o'lchash natijasi: hisob shu paytdan qayta boshlanadi.
                 # Yetishmagan qiymatni zichlik orqali to'ldiramiz, shunda
                 # operator kg yoki litrdan bittasini kiritsa yetarli bo'ladi.
+                # T7: kg, litr va zichlikdan istalgan ikkitasi yetarli, uchinchisi
+                # hisoblanadi; uchalasi kelsa — mosligi tekshiriladi (S9, 0,1%).
                 m = data.measurement
-                density = m.density if m.density is not None else tank.measured_density
-                net_kg, net_l = m.net_kg, m.net_l
-                if density:
-                    if net_kg is None and net_l is not None:
-                        net_kg = (net_l * density).quantize(Decimal("0.001"))
-                    elif net_l is None and net_kg is not None:
-                        net_l = (net_kg / density).quantize(Decimal("0.001"))
-                if net_kg is None:
-                    raise HTTPException(
-                        422, "O'lchov uchun sof og'irlik (kg) yoki sof hajm (litr) "
-                             "va zichlik kerak")
+                density = m.density
+                if density is None and (m.net_kg is None or m.net_l is None):
+                    # Faqat kg yoki faqat litr kelgan — oxirgi o'lchov zichligi
+                    # olinadi (avvalgi xulq saqlanadi)
+                    density = tank.measured_density
+                try:
+                    net_kg, net_l, density = solve_mass_volume_density(
+                        m.net_kg, m.net_l, density)
+                except MeasurementError as error:
+                    raise HTTPException(422, str(error))
 
                 before = await tank_balance(session, tank)
                 tank.measured_level_cm = m.level_cm
@@ -512,12 +535,14 @@ async def save_calibration(session: AsyncSession, tank: Tank, valid_from: date,
 
 
 async def get_tank_for_admin(session: AsyncSession, tank_id: int, admin: CurrentUser) -> Tank:
+    """Kalibrovka yoziladigan rezervuar: operator — faqat smenasi bazasida (T2)."""
     tank = await session.scalar(select(Tank).where(Tank.id == tank_id))
     if tank is None:
         raise HTTPException(404, f"{tank_id} raqamli rezervuar topilmadi")
     scope = depot_scope(admin)
     if scope is not None and tank.depot_id not in scope:
         raise HTTPException(403, "Bu rezervuar boshqa neftbazaga tegishli")
+    await check_record_depot(session, admin, tank.depot_id, f"{tank.code} rezervuari")
     return tank
 
 
@@ -542,7 +567,7 @@ async def get_calibration(tank_id: int, at: date | None = None,
 @router.post("/tanks/{tank_id}/calibration", response_model=CalibrationOut, status_code=201)
 async def load_calibration(tank_id: int, data: CalibrationIn,
                            session: AsyncSession = Depends(get_session),
-                           admin: CurrentUser = Depends(require_admin)):
+                           admin: CurrentUser = Depends(get_current_user)):
     """Kalibrovka jadvalini qo'lda (JSON ko'rinishida) yuklaydi.
 
     Eski versiyalar o'chirilmaydi: yangi `valid_from` sanasi bilan yangi versiya
@@ -562,7 +587,7 @@ async def load_calibration_csv(tank_id: int,
                                valid_from: date = Form(description="Amal qilish sanasi"),
                                file: UploadFile = File(description="CSV: level_mm;volume_l"),
                                session: AsyncSession = Depends(get_session),
-                               admin: CurrentUser = Depends(require_admin)):
+                               admin: CurrentUser = Depends(get_current_user)):
     """Kalibrovka jadvalini CSV fayldan yuklaydi.
 
     Fayl ikki ustundan iborat: `level_mm` va `volume_l`. Ajratgich — nuqta-vergul
@@ -735,38 +760,49 @@ class LossNormOut(BaseModel):
     product_id: int
     product: str
     percent: Decimal
+    is_active: bool = True
+
+
+def norm_out(norm: LossNorm, product_name: str) -> LossNormOut:
+    return LossNormOut(id=norm.id, depot_id=norm.depot_id, product_id=norm.product_id,
+                       product=product_name, percent=norm.percent, is_active=norm.is_active)
 
 
 @router.get("/loss-norms", response_model=list[LossNormOut])
 async def list_loss_norms(depot_id: int | None = None,
+                          include_archived: bool = False,
                           session: AsyncSession = Depends(get_session),
                           user: CurrentUser = Depends(get_current_user)):
-    """Me'yorlar ro'yxati. Me'yori yo'q mahsulot uchun farq 0% deb hisoblanadi."""
+    """Me'yorlar ro'yxati (standart — faqat faollari).
+
+    Me'yori yo'q mahsulot uchun farq 0% deb hisoblanadi va o'tkazmada
+    ogohlantirish chiqadi (qaror S8). Arxivdagilar `include_archived=true`
+    bilan keladi (arxiv bo'limi uchun).
+    """
     stmt = apply_depot_filter(
         select(LossNorm, Product.name).join(Product, Product.id == LossNorm.product_id),
         LossNorm.depot_id, user, depot_id)
+    if not include_archived:
+        stmt = stmt.where(LossNorm.is_active)
     rows = (await session.execute(stmt.order_by(Product.name))).all()
-    return [LossNormOut(id=r.LossNorm.id, depot_id=r.LossNorm.depot_id,
-                        product_id=r.LossNorm.product_id, product=r.name,
-                        percent=r.LossNorm.percent) for r in rows]
+    return [norm_out(r.LossNorm, r.name) for r in rows]
 
 
 @router.put("/loss-norms", response_model=LossNormOut)
 async def set_loss_norm(data: LossNormIn,
                         session: AsyncSession = Depends(get_session),
-                        admin: CurrentUser = Depends(require_admin)):
+                        admin: CurrentUser = Depends(get_current_user)):
     """Mahsulot uchun me'yorni o'rnatadi yoki yangilaydi.
 
     Me'yor o'zgarishi eski hujjatlarga ta'sir qilmaydi: ularda qo'llanilgan
     foiz va hisoblangan natija hujjat qatorida saqlangan.
+    Arxivdagi (o'chirilgan) juftlik uchun yangi qator yaratilmaydi — eskisi
+    yangi foiz bilan qayta faollashadi (qaror S12, operatorga ham ruxsat).
     """
     try:
         async with session.begin():
-            depot_id = await resolve_depot(session, admin, data.depot_id)
-            product = await session.scalar(
-                select(Product).where(Product.id == data.product_id))
-            if product is None:
-                raise HTTPException(404, f"{data.product_id} raqamli mahsulot topilmadi")
+            depot_id = await target_depot(session, admin, data.depot_id)
+            product = await product_for_depot(session, data.product_id, depot_id)
 
             norm = await session.scalar(
                 select(LossNorm).where(LossNorm.depot_id == depot_id,
@@ -777,6 +813,12 @@ async def set_loss_norm(data: LossNormIn,
                                 percent=data.percent)
                 session.add(norm)
                 action, changes = "loss_norm_created", {"percent": str(data.percent)}
+            elif not norm.is_active:
+                action = "loss_norm_restored"
+                changes = {"percent": {"old": str(norm.percent), "new": str(data.percent)},
+                           "is_active": {"old": False, "new": True}}
+                norm.is_active = True
+                norm.percent = data.percent
             elif Decimal(str(norm.percent)) == Decimal(str(data.percent)):
                 # Qiymat o'zgarmagan — yozish ham, audit yozuvi ham kerak emas.
                 # Audit jurnalidan o'chirib bo'lmaydi, shuning uchun unga
@@ -791,12 +833,39 @@ async def set_loss_norm(data: LossNormIn,
                 session.add(audit(admin, "loss_norms", norm.id, action,
                                   {"product": product.name, **changes}))
             await session.refresh(norm)
-            result = LossNormOut(id=norm.id, depot_id=norm.depot_id,
-                                 product_id=norm.product_id, product=product.name,
-                                 percent=norm.percent)
+            result = norm_out(norm, product.name)
     except DBAPIError as error:
         raise HTTPException(409, db_error_text(error))
     return result
+
+
+@router.delete("/loss-norms/{norm_id}", status_code=204)
+async def archive_loss_norm(norm_id: int,
+                            session: AsyncSession = Depends(get_session),
+                            user: CurrentUser = Depends(get_current_user)):
+    """Me'yorni o'chiradi — aslida arxivlaydi (T6).
+
+    Qator jismonan o'chirilmaydi: eski hujjatlarda qo'llangan foiz hujjat
+    qatorining o'zida (norm_pct) saqlangan, shuning uchun ular o'zgarmaydi.
+    Yangi hujjatlarda bu mahsulot uchun me'yor 0% olinadi va o'tkazmada
+    ogohlantirish chiqadi (qaror S8). Arxivdan tiklash — T1 arxiv bo'limi.
+    """
+    async with session.begin():
+        norm = await session.scalar(
+            select(LossNorm).where(LossNorm.id == norm_id).with_for_update())
+        if norm is None:
+            raise HTTPException(404, f"{norm_id} raqamli me'yor topilmadi")
+        scope = depot_scope(user)
+        if scope is not None and norm.depot_id not in scope:
+            raise HTTPException(403, "Bu me'yor boshqa neftbazaga tegishli")
+        await check_record_depot(session, user, norm.depot_id, "Bu me'yor")
+        if norm.is_active:
+            product = await session.scalar(select(Product.name).where(Product.id == norm.product_id))
+            norm.is_active = False
+            session.add(audit(user, "loss_norms", norm.id, "loss_norm_archived",
+                              {"product": product, "percent": str(norm.percent),
+                               "is_active": {"old": True, "new": False}}))
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -842,10 +911,11 @@ async def list_lookups(kind: str | None = None,
 @router.post("/lookups", response_model=LookupOut, status_code=201)
 async def create_lookup(data: LookupIn,
                         session: AsyncSession = Depends(get_session),
-                        admin: CurrentUser = Depends(require_admin)):
+                        admin: CurrentUser = Depends(get_current_user)):
     check_lookup_kind(data.kind)
     try:
         async with session.begin():
+            await writer_depot(session, admin)          # umumiy spravochnik (S2)
             item = LookupValue(kind=data.kind, value=data.value.strip(),
                                note=(data.note or None))
             session.add(item)
@@ -860,9 +930,10 @@ async def create_lookup(data: LookupIn,
 @router.delete("/lookups/{lookup_id}", status_code=204)
 async def deactivate_lookup(lookup_id: int,
                             session: AsyncSession = Depends(get_session),
-                            admin: CurrentUser = Depends(require_admin)):
+                            admin: CurrentUser = Depends(get_current_user)):
     """Ro'yxatdan olib tashlaydi (yozuv o'chirilmaydi: eski hujjatlarda ishlatilgan)."""
     async with session.begin():
+        await writer_depot(session, admin)              # umumiy spravochnik (S2)
         item = await session.scalar(
             select(LookupValue).where(LookupValue.id == lookup_id).with_for_update())
         if item is None:

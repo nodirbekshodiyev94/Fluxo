@@ -93,13 +93,18 @@ dep_b = ensure_depot(admin, "TEST-NomB")
 for d in (dep_a, dep_b):
     close_leftovers(admin, d)
 prod_main = ctx["product_id"]
-prod_other = ensure_product(admin, "TEST-Boshqa mahsulot", "TEST-BOSHQA")
+# Umumiy (bazasiz) mahsulotlar: rezervuarga faqat o'z bazasining yoki umumiy
+# nomenklatura biriktiriladi (qaror S14), TEST-Mahsulot esa TEST-Baza niki.
+# Har yugurishda yangisi: interfeys testlari nomenklaturani bazaga
+# biriktirib qo'yishi mumkin, eski nomga tayanib bo'lmaydi.
+prod_other = ensure_product(admin, f"TEST-Boshqa {SUF}", f"TEST-BOSHQA-{SUF}")
+prod_common = ensure_product(admin, f"TEST-Umumiy {SUF}", f"TEST-UMUMIY-{SUF}")
 prod_local = ensure_product(admin, "TEST-NomA mahsulot", "TEST-NOMA", dep_a)
 tanks = {
-    "a_main": new_tank(admin, dep_a, f"TEST-NA1-{SUF}", prod_main),
+    "a_main": new_tank(admin, dep_a, f"TEST-NA1-{SUF}", prod_common),
     "a_other": new_tank(admin, dep_a, f"TEST-NA2-{SUF}", prod_other),
     "a_empty": new_tank(admin, dep_a, f"TEST-NA0-{SUF}", None),
-    "b_main": new_tank(admin, dep_b, f"TEST-NB1-{SUF}", prod_main),
+    "b_main": new_tank(admin, dep_b, f"TEST-NB1-{SUF}", prod_common),
 }
 st, user = call("POST", "/users", admin, {
     "full_name": "Nomenklatura Test Operatori", "login": OP_LOGIN, "role": "operator",
@@ -132,7 +137,7 @@ if st == 201:
 print("\n3. T9B: mahsulot rezervuardan")
 st, det = call("GET", f"/documents/{d1['document_id']}", op)
 check("product_id yuborilmadi — rezervuar mahsuloti qo'yildi",
-      det.get("fields", {}).get("product_id") == prod_main, str(det.get("fields", {}).get("product_id")))
+      det.get("fields", {}).get("product_id") == prod_common, str(det.get("fields", {}).get("product_id")))
 st, r = call("POST", "/documents", op, receipt(tanks["a_main"], f"TTN-N4-{SUF}", product_id=prod_other))
 check("boshqa product_id — 422", st == 422 and "boshqa mahsulot" in str(r), f"{st} {r}")
 st, r = call("POST", "/documents", op, receipt(tanks["a_empty"], f"TTN-N5-{SUF}"))
@@ -199,10 +204,10 @@ async def ui():
             return await pg.evaluate("""() => { const e = document.getElementById('f_prihodAvto_nomenclature');
                 return { v: e.value, dis: e.disabled, t: e.options[0] ? e.options[0].text : '' }; }""")
         nom = await pick(f"TEST-NA1-{SUF}")
-        check("nomenklatura rezervuardan (TEST-Mahsulot)", nom["v"] == "TEST-Mahsulot", str(nom))
+        check("nomenklatura rezervuardan", nom["v"] == f"TEST-Umumiy {SUF}", str(nom))
         check("nomenklatura qulflangan", nom["dis"], str(nom))
         nom = await pick(f"TEST-NA2-{SUF}")
-        check("rezervuar almashsa — nomenklatura almashdi", nom["v"] == "TEST-Boshqa mahsulot", str(nom))
+        check("rezervuar almashsa — nomenklatura almashdi", nom["v"] == f"TEST-Boshqa {SUF}", str(nom))
         nom = await pick(f"TEST-NA0-{SUF}")
         check("mahsulotsiz rezervuar — tushuntirish", nom["v"] == "" and "biriktirilmagan" in nom["t"], str(nom))
         await pg.evaluate("saveDoc('prihodAvto')")

@@ -586,6 +586,9 @@ h2 svg.icn{margin-right:7px;vertical-align:-0.13em;}
 .chevron svg.icn{width:16px;height:16px;vertical-align:middle;}
 .tabbtn svg.icn{width:1em;height:1em;margin-right:6px;vertical-align:-0.14em;}
 #brand .mark svg.brandglyph,.auth-logo .mark svg{width:100%;height:100%;display:block;}
+/* T7: kg / litr / zichlikdan avtomatik hisoblangan maydon */
+.field input.autocalc{border-style:dashed;border-color:var(--accent);color:var(--accent);}
+.autotag{font-size:10px;font-weight:600;letter-spacing:.04em;color:var(--accent);margin-left:6px;}
 </style>
 <style id="fluxo-theme">
 /* =========================================================
@@ -918,8 +921,41 @@ function confirmDeleteProizvodstvo(id){
   askConfirm("Bu hujjatni o'chirmoqchimisiz? Bu amalni ortga qaytarib bo'lmaydi.", function(){ deleteProizvodstvo(id); });
 }
 function confirmRemoveRef(idx){
+  if(REF_TAB==='normPotr'){
+    const n = (DB.refs.normPotr||[])[idx] || {};
+    // T6: o'chirish oqibati oldindan aytiladi
+    askConfirm(`"${n.nomenclature}" uchun me'yorni (${n.percent}%) o'chirmoqchimisiz? `
+      + `Eski hujjatlardagi foiz o'zgarmaydi. Yangi hujjatlarda bu mahsulot uchun me'yor 0% olinadi `
+      + `va o'tkazmada ogohlantirish chiqadi. Yozuv arxivga o'tadi, administrator uni tiklay oladi.`,
+      function(){ REF_NORM_EDIT = null; removeRef(idx); });
+    return;
+  }
   askConfirm("Bu elementni o'chirmoqchimisiz?", function(){ removeRef(idx); });
 }
+
+/* ---- T6: me'yoriy yo'qotishni tahrirlash ----
+   Juftlik (neftbaza + nomenklatura) me'yorning kaliti, shuning uchun
+   tahrirlashda faqat foiz o'zgaradi. */
+let REF_NORM_EDIT = null;
+function refRowActions(i, o){
+  const del = `<button class="btn sm danger icon" onclick="confirmRemoveRef(${i})" title="O'chirish">${ICON_CLOSE}</button>`;
+  if(REF_TAB!=='normPotr') return del;
+  // Operator faqat o'z (smena) bazasining me'yorini o'zgartiradi (T2)
+  if(isUser() && o.base !== currentUserBase()) return '';
+  return `<button class="btn sm icon" onclick="editNormRow(${i})" title="Tahrirlash">${ICON_EDIT}</button> ${del}`;
+}
+function editNormRow(i){
+  const n = (DB.refs.normPotr||[])[i];
+  if(!n) return;
+  REF_NORM_EDIT = i;
+  renderRoute();
+  const set = (k, v) => { const el = document.getElementById('ref_new_'+k); if(el){ el.value = v; } };
+  set('base', n.base); set('nomenclature', n.nomenclature); set('percent', n.percent);
+  ['base','nomenclature'].forEach(k => { const el = document.getElementById('ref_new_'+k); if(el) el.disabled = true; });
+  const pct = document.getElementById('ref_new_percent');
+  if(pct){ pct.focus(); pct.select && pct.select(); }
+}
+function cancelNormEdit(){ REF_NORM_EDIT = null; renderRoute(); }
 
 /* ---------------- custom pictogram icons ---------------- */
 /* ---------------- SVG icon set (flat, currentColor, dark/light-safe) ---------------- */
@@ -3276,7 +3312,7 @@ function renderRealizatsiya(){
 let REF_TAB = 'bases';
 function renderRefsPage(){
   const tabs = Object.entries(REF_DEFS).map(([k,d])=>`
-    <button class="tabbtn ${k===REF_TAB?'active':''}" onclick="REF_TAB='${k}';renderRoute();">${d.icon} ${esc(d.label)}</button>
+    <button class="tabbtn ${k===REF_TAB?'active':''}" onclick="REF_TAB='${k}';REF_NORM_EDIT=null;renderRoute();">${d.icon} ${esc(d.label)}</button>
   `).join('');
 
   if(REF_TAB === 'reservoirs'){
@@ -3330,7 +3366,7 @@ function renderRefsPage(){
               ? `<div class="field"><label>${esc(fl)}</label><input type="text" id="ref_new_${fk}" list="dl_ref_new_${fk}" placeholder="${esc(fl)} — yozing yoki tanlang" autocomplete="off"><datalist id="dl_ref_new_${fk}">${refDatalistHtml(refSrc)}</datalist></div>`
               : `<div class="field"><label>${esc(fl)}</label><input type="text" id="ref_new_${fk}" placeholder="${esc(fl)}"${resGate}></div>`)));
         }).join('')}
-        <div class="field"><label>&nbsp;</label><button class="btn primary" id="ref_add_btn"${REF_TAB==='reservoirs'?' disabled':''} onclick="addRefObject()">+ Qo'shish</button></div>
+        <div class="field"><label>&nbsp;</label><button class="btn primary" id="ref_add_btn"${REF_TAB==='reservoirs'?' disabled':''} onclick="addRefObject()">${REF_TAB==='normPotr'&&REF_NORM_EDIT!=null?'Yangilash':"+ Qo'shish"}</button>${REF_TAB==='normPotr'&&REF_NORM_EDIT!=null?`<button class="btn ghost" onclick="cancelNormEdit()" style="margin-left:6px;">Bekor qilish</button>`:''}</div>
       </div>`;
     if(REF_TAB==='reservoirs'){
       listHtml = reservoirFilteredListHtml();
@@ -3338,7 +3374,7 @@ function renderRefsPage(){
       listHtml = items.length ? `<div class="tablewrap"><table class="datatable"><thead><tr>
         ${def.fields.map(([fk,fl])=>`<th>${esc(fl)}</th>`).join('')}${isGuest()?'':'<th></th>'}
       </tr></thead><tbody>
-        ${items.map((o,i)=>`<tr>${def.fields.map(([fk])=>`<td>${esc(o[fk]??'—')}</td>`).join('')}${isGuest()?'':`<td style="width:1%"><button class="btn sm danger icon" onclick="confirmRemoveRef(${i})">${ICON_CLOSE}</button></td>`}</tr>`).join('')}
+        ${items.map((o,i)=>`<tr${REF_TAB==='normPotr'&&REF_NORM_EDIT===i?' style="outline:1px dashed var(--accent);"':''}>${def.fields.map(([fk])=>`<td>${esc(o[fk]??'—')}</td>`).join('')}${isGuest()?'':`<td style="width:1%;white-space:nowrap;">${refRowActions(i, o)}</td>`}</tr>`).join('')}
       </tbody></table></div>` : emptyBlock();
     }
   }
@@ -3430,8 +3466,106 @@ function rescalRow(field, value, disabled, base){
       <select id="${id}"${disabled?' disabled':''}>${rescalProductOptions(base, value)}</select></div>`;
   }
   const isNum = RESCAL_NUM_FIELDS.includes(field);
-  return `<div class="field"><label>${esc(RESCAL_FIELDS.find(f=>f[0]===field)[1])}</label>
-    <input type="${isNum?'number':'text'}" step="any" id="${id}" value="${value!=null?esc(value):''}"${disabled?' disabled':''}></div>`;
+  const tri = RESCAL_TRIPLET.includes(field);
+  return `<div class="field"><label>${esc(RESCAL_FIELDS.find(f=>f[0]===field)[1])}${tri?`<span class="autotag" id="${id}_tag"></span>`:''}</label>
+    <input type="${isNum?'number':'text'}" step="any" id="${id}" value="${value!=null?esc(value):''}"${disabled?' disabled':''}${tri?` oninput="rescalAutoCalc('${field}')"`:''}></div>`;
+}
+
+/* ---- T7: kg, litr va zichlik — istalgan ikkitasidan uchinchisi hisoblanadi ----
+   Formulalar (zichlik kg/l): litr = kg / zichlik; kg = litr × zichlik;
+   zichlik = kg / litr. Yaxlitlash: kg va litr — 3 xona, zichlik — 4 xona.
+   Hisoblangan maydon "avto" belgisi va boshqa rang bilan ko'rsatiladi;
+   foydalanuvchi kiritgan ikki maydondan biri o'zgarsa — qayta hisoblanadi.
+   Server ham xuddi shu qoidalarni qayta tekshiradi (doc_spec.solve_mass_volume_density). */
+const RESCAL_TRIPLET = ['netWeightKg','netVolumeLiter','density'];
+const TRIPLET_TOLERANCE = 0.001;           // qaror S9: 0,1%
+let RESCAL_TOUCHED = [];                   // foydalanuvchi o'zgartirgan maydonlar, oxirgisi oxirida
+let RESCAL_AUTO = null;                    // hozir hisoblangan maydon
+function tripletEl(f){ return document.getElementById('rescal_'+f); }
+function tripletVal(f){
+  const el = tripletEl(f);
+  if(!el || el.value.trim()==='') return null;
+  const v = Number(el.value);
+  return Number.isFinite(v) ? v : NaN;
+}
+function roundTo(v, digits){ const m = Math.pow(10, digits); return Math.round(v*m)/m; }
+function markTripletAuto(target){
+  RESCAL_AUTO = target;
+  RESCAL_TRIPLET.forEach(f => {
+    const el = tripletEl(f), tag = document.getElementById('rescal_'+f+'_tag');
+    if(el) el.classList.toggle('autocalc', f===target);
+    if(tag) tag.textContent = f===target ? 'avto' : '';
+  });
+}
+function tripletMessage(text){
+  const el = document.getElementById('rescal_triplet_msg');
+  if(el){ el.textContent = text || ''; el.style.color = text ? 'var(--danger)' : ''; }
+}
+/* Uchlik xatosi (bo'sh satr — xato yo'q). Serverdagi qoidalar bilan bir xil. */
+function tripletError(kg, l, d){
+  const fmtN = v => String(roundTo(v, 4));
+  if([kg,l,d].some(v => Number.isNaN(v))) return "Kg, litr va zichlik son bo'lishi kerak";
+  if(kg!=null && kg<0) return "Kg manfiy bo'lishi mumkin emas";
+  if(l!=null && l<0) return "Litr manfiy bo'lishi mumkin emas";
+  if(d!=null && !(d>0 && d<10)) return "Zichlik 0 dan katta va 10 dan kichik bo'lishi kerak (kg/l)";
+  if(kg!=null && l!=null && ((kg===0) !== (l===0)))
+    return "Kg va litrdan biri 0, ikkinchisi emas — ular bir-biriga mos emas. Bo'sh rezervuar uchun ikkalasini ham 0 kiriting";
+  if(kg!=null && l!=null && d==null && l===0)
+    return "Bo'sh rezervuarda (0 kg, 0 l) zichlikni hisoblab bo'lmaydi — zichlikni kiriting";
+  if(kg!=null && l!=null && d!=null && kg!==0){
+    const expected = l*d, diff = Math.abs(kg-expected)/kg;
+    if(diff > TRIPLET_TOLERANCE)
+      return `Kg, litr va zichlik bir-biriga mos emas: ${fmtN(l)} l × ${fmtN(d)} = ${fmtN(roundTo(expected,3))} kg, `
+           + `kiritilgan ${fmtN(kg)} kg (farq ${roundTo(diff*100,2)}%). Ruxsat etilgan farq — 0.1%`;
+  }
+  return '';
+}
+function rescalAutoCalc(changed){
+  if(changed){
+    RESCAL_TOUCHED = RESCAL_TOUCHED.filter(f => f!==changed).concat(changed);
+    if(RESCAL_AUTO===changed) markTripletAuto(null);   // qo'lda yozildi — endi avto emas
+  }
+  const filled = RESCAL_TRIPLET.filter(f => f!==RESCAL_AUTO && tripletVal(f)!==null);
+  // Forma ochilganda uchalasi to'la bo'lsa — hech narsani qayta yozmaymiz, faqat tekshiramiz
+  if(!changed && filled.length===3){
+    tripletMessage(tripletError(tripletVal('netWeightKg'), tripletVal('netVolumeLiter'), tripletVal('density')));
+    return;
+  }
+  // Manba — oxirgi o'zgartirilgan ikki maydon; ular yetmasa: zichlik, keyin kg
+  const order = [...RESCAL_TOUCHED].reverse().concat(['density','netWeightKg','netVolumeLiter']);
+  const sources = [];
+  order.forEach(f => { if(filled.includes(f) && !sources.includes(f) && sources.length<2) sources.push(f); });
+  if(sources.length < 2){
+    if(RESCAL_AUTO){ tripletEl(RESCAL_AUTO).value = ''; markTripletAuto(null); }
+    tripletMessage('');
+    return;
+  }
+  const target = RESCAL_TRIPLET.find(f => !sources.includes(f));
+  const v = f => sources.includes(f) ? tripletVal(f) : null;
+  const kg = v('netWeightKg'), l = v('netVolumeLiter'), d = v('density');
+  const error = tripletError(kg, l, d);
+  if(error && !changed) return;        // forma ochilganda: eski ma'lumotga tegmaymiz, xato chiqarmaymiz
+  if(error){
+    if(RESCAL_AUTO===target){ tripletEl(target).value = ''; }
+    markTripletAuto(null);
+    tripletMessage(error);
+    return;
+  }
+  let result;
+  if(target==='netVolumeLiter') result = roundTo(kg/d, 3);
+  else if(target==='netWeightKg') result = roundTo(l*d, 3);
+  else result = roundTo(kg/l, 4);
+  if(target==='density' && !(result>0 && result<10)){
+    tripletMessage(`Hisoblangan zichlik ${result} kg/l — bunday bo'lmaydi. Kg va litrni tekshiring`);
+    return;
+  }
+  tripletEl(target).value = result;
+  markTripletAuto(target);
+  tripletMessage('');
+}
+function rescalTripletReset(){
+  RESCAL_TOUCHED = []; RESCAL_AUTO = null;
+  setTimeout(() => rescalAutoCalc(null), 0);
 }
 /* Neftbaza tanlangunicha kalibrovka maydonlari va tugmasi disabled bo'ladi */
 function onRescalBaseChange(){
@@ -3450,6 +3584,7 @@ function openRescalForm(table){
   RESCAL_EDIT = null;
   RESCAL_DEFAULT_TABLE = table || 'main';
   renderRoute();
+  rescalTripletReset();
   setTimeout(()=>{ const el = $('#rescal_base'); if(el && el.scrollIntoView) el.scrollIntoView({behavior:'smooth', block:'center'}); }, 50);
 }
 function closeRescalForm(){
@@ -3491,6 +3626,7 @@ function renderReservoirCalibPage(){
         ${tableSel}
         ${formFields}
       </div>
+      <div class="hint" id="rescal_triplet_msg" style="white-space:normal;margin:6px 0 0;"></div>
       <div class="formfoot">
         <button type="button" class="btn primary" id="rescal_save_btn"${gate} onclick="saveReservoirCalib()">${ICON_SAVE} ${editRecord ? 'Yangilash' : "Qo'shish"}</button>
         <button type="button" class="btn ghost" onclick="closeRescalForm()">Bekor qilish</button>
@@ -3553,6 +3689,7 @@ function editReservoirCalibOpen(table, id){
   const rec = (DB.refs.reservoirCalib[table]||[]).find(r=>r.id===id);
   if(isUser() && rec && rec.base !== currentUserBase()){ toast("Faqat o'z Neftbazangizga tegishli rezervuarni tahrirlay olasiz", 'danger'); return; }
   RESCAL_EDIT = {table, id}; RESCAL_FORM_OPEN = true; renderRoute();
+  rescalTripletReset();
 }
 async function saveReservoirCalib(){
   if(isGuest()){ toast("Mehmon sifatida faqat ko'rish mumkin", 'danger'); return; }
@@ -3575,6 +3712,13 @@ async function saveReservoirCalib(){
     if(fk==='number') numberVal = v;
   });
   if(!numberVal){ toast("Rezervuar raqamini kiriting", 'danger'); return; }
+  // T7: foydalanuvchi kg / litr / zichlikka tekkan bo'lsa — uchlik mos bo'lishi
+  // shart (server ham tekshiradi). Tegmagan bo'lsa (masalan, faqat mahsulot
+  // o'zgardi) o'lchov yuborilmaydi va tekshiruv ham kerak emas.
+  const tri = RESCAL_TOUCHED.length && (obj.netWeightKg!=='' || obj.netVolumeLiter!=='' || obj.density!=='')
+    ? tripletError(obj.netWeightKg===''?null:obj.netWeightKg, obj.netVolumeLiter===''?null:obj.netVolumeLiter,
+                   obj.density===''?null:obj.density) : '';
+  if(tri){ tripletMessage(tri); toast(tri, 'danger'); return; }
   if(RESCAL_EDIT){
     if(RESCAL_EDIT.table === table){
       const idx = DB.refs.reservoirCalib[table].findIndex(r=>r.id===RESCAL_EDIT.id);
@@ -3624,7 +3768,7 @@ function openNomForm(){
 function closeNomForm(){ NOM_FORM_OPEN = false; NOM_EDIT = null; renderRoute(); }
 function editNomOpen(id){
   const rec = (DB.refs.nomenclature||[]).find(o=>o.id===id);
-  if(isUser() && rec && rec.base !== currentUserBase()){ toast("Faqat o'z Neftbazangizga tegishli mahsulotni tahrirlay olasiz", 'danger'); return; }
+  if(isUser() && rec && rec.base && rec.base !== currentUserBase()){ toast("Faqat o'z Neftbazangizga tegishli mahsulotni tahrirlay olasiz", 'danger'); return; }
   NOM_EDIT = id; NOM_FORM_OPEN = true; renderRoute();
 }
 function renderNomenclaturePage(){
@@ -3649,7 +3793,8 @@ function renderNomenclaturePage(){
     return `${filterCard}<div class="card"><div class="empty-illustration"><div class="big">${ICON_FLASK}</div>Avval Neftbazani tanlang</div></div>`;
   }
 
-  const list = (DB.refs.nomenclature||[]).filter(o => o.base === filterBase);
+  // Umumiy (bazasiz) nomenklatura barcha bazalarda ko'rinadi (S2)
+  const list = (DB.refs.nomenclature||[]).filter(o => o.base === filterBase || !o.base);
   const record = NOM_EDIT ? list.find(o=>o.id===NOM_EDIT) : null;
   const baseVal = record ? (record.base||'') : (isUser() ? userBase : filterBase);
 
@@ -3677,7 +3822,7 @@ function renderNomenclaturePage(){
     </div>` : '';
 
   const listTable = list.length ? `<div class="tablewrap"><table class="datatable"><thead><tr><th>Nomenklatura nomi</th>${isGuest()?'':'<th></th>'}</tr></thead><tbody>
-      ${list.map(o=>`<tr><td>${esc(o.name)}</td>${isGuest()?'':`<td style="width:1%;white-space:nowrap;">
+      ${list.map(o=>`<tr><td>${esc(o.name)}${o.base?'':' <span class="hint">(umumiy — barcha bazalar)</span>'}</td>${isGuest()?'':`<td style="width:1%;white-space:nowrap;">
         <button class="btn sm icon" onclick="editNomOpen('${o.id}')" title="Tahrirlash">${ICON_EDIT}</button>
         <button class="btn sm danger icon" onclick="confirmDeleteNomenclature('${o.id}')" title="O'chirish">${ICON_CLOSE}</button>
       </td>`}</tr>`).join('')}
@@ -3731,12 +3876,16 @@ async function saveNomenclature(){
   if(isGuest()){ toast("Mehmon sifatida faqat ko'rish mumkin", 'danger'); return; }
   const name = $('#nom_new_name').value.trim();
   const baseEl = $('#nom_new_base');
-  const base = isUser() ? currentUserBase() : (baseEl ? baseEl.value : '');
-  if(!base){ toast("Neftbazani tanlang (majburiy)", 'danger'); return; }
+  // Umumiy (bazasiz) yozuvni tahrirlash uni bazaga biriktirmaydi (S2);
+  // admin xohlasa bazani tanlab biriktiradi
+  const editRec = NOM_EDIT ? (DB.refs.nomenclature||[]).find(o=>o.id===NOM_EDIT) : null;
+  const keepCommon = !!editRec && !editRec.base && (isUser() || !(baseEl && baseEl.value));
+  const base = keepCommon ? '' : (isUser() ? currentUserBase() : (baseEl ? baseEl.value : ''));
+  if(!base && !keepCommon){ toast("Neftbazani tanlang (majburiy)", 'danger'); return; }
   if(!name){ toast("Nomenklatura nomini kiriting", 'danger'); return; }
   if(isUser() && NOM_EDIT){
     const existingRec = (DB.refs.nomenclature||[]).find(o=>o.id===NOM_EDIT);
-    if(existingRec && existingRec.base !== currentUserBase()){ toast("Faqat o'z Neftbazangizga tegishli mahsulotni tahrirlay olasiz", 'danger'); return; }
+    if(existingRec && existingRec.base && existingRec.base !== currentUserBase()){ toast("Faqat o'z Neftbazangizga tegishli mahsulotni tahrirlay olasiz", 'danger'); return; }
   }
   const dup = (DB.refs.nomenclature||[]).some(o => o.id!==NOM_EDIT && o.base===base && String(o.name||'').toLowerCase()===name.toLowerCase());
   if(dup){ toast("Bu neftbazada shunday nomenklatura allaqachon mavjud", 'danger'); return; }
@@ -3763,13 +3912,13 @@ async function saveNomenclature(){
 }
 function confirmDeleteNomenclature(id){
   const rec = (DB.refs.nomenclature||[]).find(o=>o.id===id);
-  if(isUser() && rec && rec.base !== currentUserBase()){ toast("Faqat o'z Neftbazangizga tegishli mahsulotni o'chira olasiz", 'danger'); return; }
+  if(isUser() && rec && rec.base && rec.base !== currentUserBase()){ toast("Faqat o'z Neftbazangizga tegishli mahsulotni o'chira olasiz", 'danger'); return; }
   askConfirm("Bu nomenklaturani o'chirmoqchimisiz?", function(){ deleteNomenclature(id); });
 }
 async function deleteNomenclature(id){
   if(isGuest()){ toast("Mehmon sifatida faqat ko'rish mumkin", 'danger'); return; }
   const rec = (DB.refs.nomenclature||[]).find(o=>o.id===id);
-  if(isUser() && rec && rec.base !== currentUserBase()){ toast("Faqat o'z Neftbazangizga tegishli mahsulotni o'chira olasiz", 'danger'); return; }
+  if(isUser() && rec && rec.base && rec.base !== currentUserBase()){ toast("Faqat o'z Neftbazangizga tegishli mahsulotni o'chira olasiz", 'danger'); return; }
   DB.refs.nomenclature = DB.refs.nomenclature.filter(o=>o.id!==id);
   await persist('refs');
   toast("O'chirildi", 'danger');
@@ -3802,6 +3951,12 @@ async function addRefObject(){
   }
   if(fk_num_field(REF_TAB)) obj.volume = num(obj.volume);
   if(REF_TAB==='normPotr') obj.percent = num(obj.percent);
+  if(REF_TAB==='normPotr' && !(obj.percent>=0 && obj.percent<=100)){ toast("Me'yor 0 dan 100 gacha bo'lishi kerak", 'danger'); return; }
+  if(REF_TAB==='normPotr' && REF_NORM_EDIT!=null){
+    const n = (DB.refs.normPotr||[])[REF_NORM_EDIT];
+    REF_NORM_EDIT = null;
+    if(n){ n.percent = obj.percent; await persist('refs'); toast("Me'yor yangilandi"); renderRoute(); return; }
+  }
   if((REF_TAB==='organizations' || REF_TAB==='contractors') && obj.inn){
     if(innExists(obj.inn)){ toast('Bunday tashkilot INNsi mavjud — qayta kiritish taqiqlangan', 'danger'); return; }
   }

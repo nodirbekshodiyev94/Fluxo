@@ -64,15 +64,22 @@ def ensure_base(token):
 
 
 def ensure_product(token, depot_id):
-    """TEST-Mahsulot mavjudligini ta'minlaydi, id sini qaytaradi."""
+    """Shu bazaning TEST-Mahsulot yozuvini ta'minlaydi, id sini qaytaradi.
+
+    Rezervuarga faqat o'z bazasining yoki umumiy mahsuloti biriktiriladi
+    (qaror S14), shuning uchun har bir test bazasida o'z nusxasi bo'ladi.
+    """
     st, products = call("GET", "/refs/products", token)
-    found = next((p for p in products if p["name"] == PRODUCT_NAME), None)
+    found = next((p for p in products if p["name"] == PRODUCT_NAME
+                  and p.get("depot_id") in (depot_id, None)), None)
     if found:
         if not found.get("is_active", True):
             call("PATCH", f"/refs/products/{found['id']}", token, {"is_active": True})
         return found["id"]
+    codes = {p["code_1c"] for p in products}
+    code = "TEST-MAHSULOT" if "TEST-MAHSULOT" not in codes else f"TEST-MAHSULOT-{depot_id}"
     st, created = call("POST", "/refs/products", token, {
-        "code_1c": "TEST-MAHSULOT", "name": PRODUCT_NAME,
+        "code_1c": code, "name": PRODUCT_NAME,
         "density": DENSITY, "depot_id": depot_id,
     })
     if st != 201:

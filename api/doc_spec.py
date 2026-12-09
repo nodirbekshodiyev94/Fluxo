@@ -260,6 +260,75 @@ def fill_volume_mass(mass, density, volume):
         Decimal("0.0001"), ROUND_HALF_UP)), q3(volume)
 
 
+#: Zichlik aniqligi — bazadagi ustun bilan bir xil (numeric(9,4))
+FOUR = Decimal("0.0001")
+#: Qaror S9: kg, litr va zichlik o'zaro mosligidagi ruxsat etilgan farq (0,1%)
+TRIPLET_TOLERANCE = Decimal("0.001")
+
+
+class MeasurementError(ValueError):
+    """Kg / litr / zichlik uchligi noto'g'ri — matni foydalanuvchiga ko'rsatiladi."""
+
+
+def _fmt(value: Decimal) -> str:
+    return format(value.normalize(), "f")
+
+
+def solve_mass_volume_density(mass: Decimal | None, volume: Decimal | None,
+                              density: Decimal | None):
+    """T7: istalgan ikkitasidan uchinchisini hisoblaydi va uchligini tekshiradi.
+
+    Formulalar (zichlik birligi kg/l):
+        litr = kg / zichlik;  kg = litr × zichlik;  zichlik = kg / litr.
+    Qoidalar:
+      * manfiy qiymat yo'q; zichlik 0 dan katta va 10 dan kichik;
+      * bo'sh rezervuar: 0 kg va 0 l birga mumkin, zichlik esa kiritilishi
+        shart — undan hisoblab bo'lmaydi (qaror S13);
+      * kg va litrdan faqat bittasi 0 bo'lsa — mos emas;
+      * uchalasi kiritilsa, kg ≈ litr × zichlik bo'lishi kerak: farq 0,1% dan
+        oshsa — xato (qaror S9);
+      * yaxlitlash: kg va litr — 3 xona, zichlik — 4 xona.
+    Qaytaradi: (kg, litr, zichlik).
+    """
+    labels = (("Kg", mass), ("Litr", volume), ("Zichlik", density))
+    for label, value in labels:
+        if value is not None and value < 0:
+            raise MeasurementError(f"{label} manfiy bo'lishi mumkin emas")
+    if density is not None and not (Decimal("0") < density < Decimal("10")):
+        raise MeasurementError("Zichlik 0 dan katta va 10 dan kichik bo'lishi kerak (kg/l)")
+    if sum(v is not None for _, v in labels) < 2:
+        raise MeasurementError("Kg, litr va zichlikdan kamida ikkitasini kiriting")
+
+    if mass is not None and volume is not None and (mass == 0) != (volume == 0):
+        raise MeasurementError(
+            "Kg va litrdan biri 0, ikkinchisi emas — ular bir-biriga mos emas. "
+            "Bo'sh rezervuar uchun ikkalasini ham 0 kiriting")
+
+    if density is None:
+        if volume == 0:
+            raise MeasurementError(
+                "Bo'sh rezervuarda (0 kg, 0 l) zichlikni hisoblab bo'lmaydi — zichlikni kiriting")
+        density = mass / volume
+        if not density < Decimal("10"):
+            raise MeasurementError(
+                f"Hisoblangan zichlik {_fmt(density.quantize(FOUR))} kg/l — bunday bo'lmaydi. "
+                f"Kg va litrni tekshiring")
+    elif mass is None:
+        mass = volume * density
+    elif volume is None:
+        volume = mass / density
+    elif mass != 0:
+        expected = volume * density
+        diff = abs(mass - expected) / mass
+        if diff > TRIPLET_TOLERANCE:
+            raise MeasurementError(
+                f"Kg, litr va zichlik bir-biriga mos emas: {_fmt(volume)} l × "
+                f"{_fmt(density)} = {_fmt(q3(expected))} kg, kiritilgan {_fmt(mass)} kg "
+                f"(farq {_fmt((diff * 100).quantize(Decimal('0.01')))}%). "
+                f"Ruxsat etilgan farq — {_fmt(TRIPLET_TOLERANCE * 100)}%")
+    return q3(mass), q3(volume), Decimal(density).quantize(FOUR, ROUND_HALF_UP)
+
+
 def calculate(operation: str, data: dict, norm_pct: Decimal) -> dict:
     """Qatorning yakuniy qiymatlarini hisoblaydi.
 

@@ -42,6 +42,9 @@ ORDER = [
     "test_capacity.py",       # T9A: sig'imdan ortiq kirim mutlaq taqiqlanadi
     "test_tank_nomenclature.py",  # T9B + T3: nomenklatura rezervuardan, baza smenadan
     "test_workflow.py",       # T4: kim nimani ko'radi, o'tkazma, rad etish, parallel
+    "test_ref_rights.py",     # T2: operator spravochnikka faqat smena bazasida yozadi
+    "test_norms.py",          # T6: me'yorni tahrirlash va o'chirish (arxivlash)
+    "test_tank_measure.py",   # T7: kg / litr / zichlik avtohisobi va mosligi
 ]
 
 

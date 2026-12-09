@@ -187,6 +187,8 @@ class LossNorm(Base):
     depot_id: Mapped[int] = mapped_column(ForeignKey("depots.id"))
     product_id: Mapped[int] = mapped_column(ForeignKey("products.id"))
     percent: Mapped[Decimal] = mapped_column(Numeric(6, 3))
+    #: false — o'chirilgan (arxivda); hisobda faqat faol me'yor olinadi (T6)
+    is_active: Mapped[bool] = mapped_column(server_default="true")
 
 
 class LookupValue(Base):

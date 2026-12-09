@@ -150,6 +150,35 @@ Operator hujjatni faqat **o'z ochiq smenasi bazasida** kiritadi
 (`main.operator_shift`), API orqali ham. Formada Neftbaza smena bazasi bilan
 to'ldiriladi va qulflanadi (`formLockedBase`). Admin bazani o'zi tanlaydi.
 
+**Spravochnikka yozish huquqi (T2)**
+
+Qoidalar bitta joyda — `api/ref_rights.py`:
+- admin — hamma bazada, hamma amal (arxivdan tiklash ham);
+- operator — faqat ochiq smenasi bazasida (S1, S11): rezervuar, kalibrovka,
+  me'yor, bazali nomenklatura. `depot_id` yuborilmasa smena bazasi qo'yiladi,
+  boshqa baza → 403. Mavjud yozuvning bazasi ham tekshiriladi;
+- umumiy spravochnik (kontragent, ro'yxat qiymatlari, bazasiz nomenklatura) —
+  operator yaratadi, tahrirlaydi, arxivlaydi; **tiklash — faqat admin** (S2);
+- neftbazalarning o'zi — faqat admin; mehmon — hech narsa.
+Interfeysda operator uchun "Neftbaza" maydoni smena bazasi bilan qulflangan.
+Umumiy mahsulot interfeysda bazasiz (`base: ''`) ko'rsatiladi va hech qachon
+bazaga avtomatik biriktirilmaydi (avval "birinchi bazaga" yozilib ketardi).
+
+**Me'yoriy yo'qotish (T6)**
+
+O'chirish = arxivlash (`loss_norms.is_active`, migratsiya 0008) + audit.
+Hisob faqat **faol** me'yorni oladi (`main.active_norm`). Me'yor yo'q bo'lsa
+0% olinadi va o'tkazmada ogohlantirish chiqadi (S8). Eski hujjatlar
+o'zgarmaydi — foiz hujjat qatorida (`norm_pct`). `GET /refs/loss-norms`
+standart faqat faollarini beradi, `include_archived=true` — hammasini.
+
+**Kg / litr / zichlik (T7)**
+
+Bitta hisob: serverda `doc_spec.solve_mass_volume_density`, interfeysda
+`rescalAutoCalc` (index.html). Istalgan ikkitasidan uchinchisi; uchalasi
+kelsa — 0,1% moslik (S9); manfiy yo'q; zichlik 0 < z < 10; yaxlitlash kg/l —
+3 xona, zichlik — 4 xona. Hisoblangan maydon formada "avto" belgili.
+
 **Rollar**
 
 | Rol | Huquqlar |
@@ -216,7 +245,7 @@ qaytariladi.
 ## 09.12.2026 da qabul qilingan qarorlar (9 ta vazifa rejasi)
 
 Reja: `Fluxo texnik audit va reja.docx`. Bosqichlar: 1) T8+T9A ✅,
-2) T9B+T3 ✅, 3) T4 ✅, 4) T2+T6+T7, 5) T1, 6) T5.
+2) T9B+T3 ✅, 3) T4 ✅, 4) T2+T6+T7 ✅, 5) T1, 6) T5.
 
 - S1: ko'p bazali operatorning "o'z bazasi" — ochiq smenasi turgan baza.
 - S2: operator o'z bazasidagi va umumiy spravochniklarni (kontragent,
@@ -230,6 +259,14 @@ Reja: `Fluxo texnik audit va reja.docx`. Bosqichlar: 1) T8+T9A ✅,
 - S7: mahsulot biriktirilmagan rezervuarga kirim/chiqim rad etiladi.
 - S8: me'yori yo'q mahsulotga avto-kirim o'tadi, ogohlantirish bilan.
 - S9: kg / litr / zichlik moslik chegarasi — 0,1%.
+- S11: operator spravochnikka **faqat ochiq smenasi bo'lganda** yozadi
+  (umumiy spravochnikka ham). Smena yopiq bo'lsa — 409.
+- S12: arxivdagi me'yorni qayta kiritish yangi qator yaratmaydi — eskisi yangi
+  foiz bilan faollashadi; operatorga ham ruxsat.
+- S13: o'lchovda bo'sh rezervuar — 0 kg + 0 l + zichlik mumkin; kg va litrdan
+  faqat bittasi 0 bo'lsa — xato; zichlik doim 0 dan katta.
+- S14: rezervuarga (va me'yorga) faqat o'z bazasining yoki umumiy (bazasiz)
+  mahsulot biriktiriladi — serverda ham (422), admin uchun ham.
 - S10: server xabarlari frontenddagi yagona lug'at orqali tarjima qilinadi;
   Excel varaq nomlari tarjima qilinmaydi.
 - Statuslar: yangi status qo'shilmaydi (approved/rejected — discrepancy_approvals).
@@ -276,7 +313,9 @@ Bajarilgan:
 - Rezervuar qoldig'i: o'lchov + harakatlar
 - Foydalanuvchilar, rollar, ko'p bazali biriktiruv, parollar
 - Smena moduli: bazaga bog'langan, shaxsiy parol serverda, admin ruxsati serverda (0007)
-- Tugallanmagan hujjatlar kartochkasi: provodka, admin tasdig'i, jurnaldan o'chirish
+- Tugallanmagan hujjatlar kartochkasi: o'tkazma, admin tasdig'i, jurnaldan o'chirish
+- Hujjatlar jarayoni (T4): muallif qoidasi, rad etish qoralamaga qaytaradi, audit
+- Spravochnik huquqlari (T2), me'yor arxivi (T6, 0008), kg/litr/zichlik avtohisobi (T7)
 
 Qolgan ishlar (taxminiy tartibda):
 

@@ -353,6 +353,9 @@ async def post_document(document_id: int, session: AsyncSession = Depends(get_se
                 note = over_norm_warning(line)
                 if note:
                     warnings.append(note)
+                note = await missing_norm_warning(session, doc, line)
+                if note:
+                    warnings.append(note)
 
             if reasons:
                 # Shubhali operatsiya: provodka qilmaymiz, administrator qaror qiladi.
@@ -607,11 +610,31 @@ async def norm_percent(session: AsyncSession, operation: str,
     if rule == "fixed":
         return VAGON_NORM_PCT
     if rule == "product":
-        percent = await session.scalar(
-            select(LossNorm.percent).where(LossNorm.depot_id == depot_id,
-                                           LossNorm.product_id == product_id))
+        percent = await active_norm(session, depot_id, product_id)
         return percent if percent is not None else Decimal("0")
     return Decimal("0")
+
+
+async def active_norm(session: AsyncSession, depot_id: int, product_id: int) -> Decimal | None:
+    """Faol me'yor foizi; o'chirilgan (arxivdagi) me'yor hisobga olinmaydi (T6)."""
+    return await session.scalar(
+        select(LossNorm.percent).where(LossNorm.depot_id == depot_id,
+                                       LossNorm.product_id == product_id,
+                                       LossNorm.is_active))
+
+
+async def missing_norm_warning(session: AsyncSession, doc, line) -> str | None:
+    """Qaror S8: mahsulot bo'yicha me'yor belgilanmagan — o'tkazma to'xtamaydi,
+    lekin operator 0% olinganini bilishi kerak."""
+    key = next((k for k, s in OP_SPEC.items()
+                if s["doc_type"] == doc.doc_type and s["operation"] == doc.operation), None)
+    if key is None or OP_SPEC[key]["norm"] != "product":
+        return None
+    if await active_norm(session, doc.depot_id, line.product_id) is not None:
+        return None
+    name = await session.scalar(select(Product.name).where(Product.id == line.product_id))
+    return (f"\"{name}\" uchun me'yoriy yo'qotish belgilanmagan — 0% olindi. "
+            f"Spravochnikda me'yorni kiriting")
 
 
 @app.get("/documents/form-spec", tags=["documents"])

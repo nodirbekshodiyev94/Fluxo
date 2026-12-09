@@ -103,14 +103,17 @@ async def main():
             const base = DB.refs.bases[0];
             DB.refs.nomenclature.push({id:'n1', name:'Polufabrikatniy distilyat', base: base});
             await persist('refs');
-            return { base, list: DB.refs.nomenclature };
+            return { base, list: DB.refs.nomenclature, visible: nomNamesForBase(base) };
         }""")
         print("     ", r)
         check("nomenklatura o'z bazasida ko'rinadi",
               any(o["name"] == "Polufabrikatniy distilyat" and o["base"] == r["base"]
                   for o in r["list"]), str(r["list"]))
-        check("eski mahsulot ham bazaga biriktirildi",
-              all(o.get("base") for o in r["list"]), str(r["list"]))
+        # Bazasiz (umumiy) mahsulot bazaga biriktirilmaydi (qaror S2), lekin
+        # har bir baza ro'yxatida ko'rinadi — avvalgi "ko'rinmay qolish" xatosi yo'q
+        common = [o["name"] for o in r["list"] if not o.get("base")]
+        check("umumiy mahsulot har bir bazada ko'rinadi",
+              all(n in r["visible"] for n in common), f"{common} / {r['visible']}")
 
         print("\n7. Rezervuar: turi va mahsuloti")
         r = await pg.evaluate("""async () => {

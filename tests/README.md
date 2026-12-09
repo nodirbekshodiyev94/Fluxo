@@ -39,13 +39,13 @@ Natija shunday ko'rinadi:
 
 ```
 Server: http://127.0.0.1:8000
-Testlar: 20 ta
+Testlar: 23 ta
 
 test_proto.py           o'tdi
 test_refs.py            o'tdi
 ...
 ----------------------------------------------------
-O'tdi: 20 ta, xato: 0 ta (94 soniya)
+O'tdi: 23 ta, xato: 0 ta (94 soniya)
 ```
 
 Bitta testni yuritish:
@@ -91,6 +91,9 @@ oladi, lekin buzilgan narsani darhol ko'rsatadi.
 | `test_capacity.py` | Sig'imdan ortiq kirim rad etiladi: admin tasdig'i va parallel kirimlar bilan ham |
 | `test_tank_nomenclature.py` | Nomenklatura rezervuardan olinadi; operator faqat smenasi bazasida ishlaydi |
 | `test_workflow.py` | T4: boshqaning tugallanmagan hujjati ko'rinmaydi, o'tkazmani faqat muallif qiladi, rad etish qoralamaga qaytaradi, parallel o'tkazma |
+| `test_ref_rights.py` | T2: operator spravochnikka faqat ochiq smenasi bazasida yozadi; umumiy spravochnik; tiklash faqat admin; boshqa baza mahsuloti rezervuarga biriktirilmaydi |
+| `test_norms.py` | T6: me'yorni tahrirlash, o'chirish = arxivlash, qayta kiritish, me'yorsiz hujjatda ogohlantirish, interfeys tugmalari |
+| `test_tank_measure.py` | T7: kg / litr / zichlikdan uchinchisini hisoblash, moslik (0,1%), noto'g'ri qiymatlar, formadagi "avto" maydon |
 
 ## Eslatma
 
