@@ -185,7 +185,17 @@ check("[200, 409]", codes == [200, 409], str(codes))
 diff = tank_kg(admin, tank_a) - before
 check("qoldiq bir marta oshdi (+1000 kg)", abs(diff - 1000) < 0.01, str(diff))
 
-print("\n8. Tozalash: smenalar yopiladi")
+print("\n8. Boshqaning ochiq smenasi (S15)")
+st, r = call("POST", "/documents", admin, receipt(tank_a, f"TTN-AD-{SUF}"))
+check("admin operator smenasiga hujjat kirita olmaydi → 409",
+      st == 409 and "ochgan" in str(r), f"{st} {r}")
+st, r = call("POST", f"/shifts/close?depot_id={dep_a}", op_a, {})
+st_d, d = call("GET", f"/documents/{draft_a}", op_a)
+check("yopilmadi — xabarda raqam, muallif va holat",
+      st == 409 and d.get("number", "?") in str(r) and "Oqim oqa" in str(r) and "qoralama" in str(r),
+      f"{st} {r}")
+
+print("\n9. Tozalash: smenalar yopiladi")
 call("POST", f"/documents/{draft_a}/cancel", op_a, {"reason": "Test tugadi"})
 st, r = call("POST", f"/shifts/close?depot_id={dep_a}", op_a, {})
 check("A smenasi yopildi", st == 200, f"{st} {r}")

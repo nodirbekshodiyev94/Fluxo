@@ -38,7 +38,7 @@ CYRILLIC = re.compile(r"[Ѐ-ӿ]")
 PROVODKA = re.compile("\\b[Pp\u041f\u043f][r\u0440][oa\u043e\u0430][v\u0432][o\u043e][d\u0434][k\u043a]")
 LATIN_WORD = re.compile(r"[A-Za-z][A-Za-z'ʻ’]{2,}")
 #: Rus rejimida lotin harfida qolishi to'g'ri bo'lgan so'zlar (brend, format, kod)
-RU_ALLOW = {"Fluxo", "ENERGY", "OPERATIONS", "PLATFORM", "Flow", "Track", "Control", "Ctrl",
+RU_ALLOW = {"Fluxo", "ENERGY", "OPERATIONS", "PLATFORM", "Energy", "Operations", "Platform", "Flow", "Track", "Control", "Ctrl",
             "Excel", "PDF", "CSV", "XML", "UTF", "Windows",
             # API parametr nomlari (dasturchi xabarlarida): level_mm, date_from ...
             "level", "volume", "date", "from", "depot", "kind", "status", "append", "only",
@@ -350,8 +350,22 @@ COMPOSITE = [
 ]
 
 
+def html_fragments():
+    """HTML shablonlardagi doimiy matn bo'laklari (>matn<) — faqat ma'lum holatda
+    ko'rinadiganlari ham (parol oynasi, mahsulotsiz rezervuar, yuklanmoqda ...).
+    Sahifani aylanib chiqish ularni har doim ham uchratmaydi."""
+    out = set()
+    for f in WEB_FILES:
+        src = f.read_text(encoding="utf-8")
+        for m in re.finditer(r">([^<>`$]{3,}?)<", src):
+            t = re.sub(r"\s+", " ", m.group(1)).strip()
+            if re.search(r"[A-Za-z]{3,}", t) and not re.search(r"[{}=;()\[\]&|]|function|return|const ", t):
+                out.add(t)
+    return sorted(out)
+
+
 async def check_web_messages(br):
-    msgs = web_messages()
+    msgs = web_messages() + html_fragments()
     pg = await br.new_page()
     await pg.goto(HOST + "/proto")
     await pg.wait_for_timeout(1000)

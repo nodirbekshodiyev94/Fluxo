@@ -294,6 +294,7 @@
       status: detail.status,
       createdAt: Date.parse(detail.doc_date) || Date.now(),
       createdBy: detail.created_by,
+      createdById: detail.created_by_id ?? null,
       shiftId: detail.shift_id,
       editable: detail.editable,
       approvalReasons: detail.approval_reasons || [],
@@ -1232,6 +1233,8 @@
 
   //: /auth/me javobi: id, rol va bazalar. Smenaning "o'zimniki"ligini aniqlash uchun.
   let ME = null;
+  /** Joriy foydalanuvchi id si (index.html dagi canEditDoc uchun, S15) */
+  window.currentUserId = () => (ME ? ME.id : null);
 
   function depotNameById(id) {
     return (REF.depots.find(d => d.id === id) || {}).name || '';
@@ -1435,7 +1438,7 @@
   function showInCard(doc) {
     if (!UNFINISHED.includes(doc.status)) return false;
     if (!isAdmin() || doc.status === 'pending_approval') return true;
-    return !!ME && doc.createdBy === ME.full_name;
+    return !!ME && (doc.createdById != null ? doc.createdById === ME.id : doc.createdBy === ME.full_name);
   }
 
   /** Barcha turlardagi tugallanmagan hujjatlar, yangisi yuqorida. */
@@ -1467,8 +1470,16 @@
     return ["O'tkazma kutmoqda", 'mid', "Tekshirib, o'tkazma qiling"];
   }
 
+  /** Hujjat boshqa birovniki (operator uchun) — S15: o'z smenasida ko'radi, tegolmaydi */
+  function foreignDoc(doc) {
+    return !isAdmin() && !!ME && doc.createdById != null && doc.createdById !== ME.id;
+  }
+
   function unfinishedActions(docType, doc) {
     if (isGuest()) return '';
+    if (foreignDoc(doc)) {
+      return `<span class="hint" style="white-space:normal;">${ICON_LOCK} Muallif yoki administrator hal qiladi</span>`;
+    }
     // Operator faqat o'z smenasidagi (yoki ochib berilgan smenadagi) hujjat
     // bilan ishlaydi — jurnaldagi tahrirlash tugmasi bilan bir xil qoida
     if (!canEditDoc(doc)) {

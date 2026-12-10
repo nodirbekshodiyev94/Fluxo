@@ -182,7 +182,15 @@ Object.assign(D, {
 "qurilma":"установка","tashkilot":"организация","Kg":"Кг","Zichlik":"Плотность","Bu me'yor":"Эта норма",
 "Saqlashda xato":"Ошибка при сохранении","Serverdan o'qib bo'lmadi":"Не удалось получить данные с сервера",
 "Saqlashda xato:":"Ошибка при сохранении:","Serverdan o'qib bo'lmadi:":"Не удалось получить данные с сервера:",
-"Administrator":"Администратор"
+"Administrator":"Администратор",
+// holatga bog'liq yozuvlar (faqat ma'lum vaziyatda ko'rinadi)
+"Muallif yoki administrator hal qiladi":"Решает автор или администратор",
+"Smena egasi yoki administrator":"Владелец смены или администратор",
+"Rezervuarga mahsulot biriktirilmagan":"К резервуару не привязан продукт",
+"Yuklanmoqda…":"Загрузка…","Login:":"Логин:","Parol:":"Пароль:","Smena paroli:":"Пароль смены:",
+"Yozib oldim":"Я записал(а)",
+"Demo rejimi: login admin, parol admin123":"Демо-режим: логин admin, пароль admin123","Demo rejimi: login user, parol user123":"Демо-режим: логин user, пароль user123",
+"Bu ma'lumot faqat hozir ko'rsatiladi. Yozib oling va foydalanuvchiga yetkazing — keyin uni ko'rish imkoni bo'lmaydi, faqat qaytadan tiklash mumkin.":"Эти данные показываются только сейчас. Запишите их и передайте пользователю — потом посмотреть их будет нельзя, можно только сбросить заново."
 });
 const DN = {}; for(const k in D) DN[N(k)] = D[k];
 // Dinamik matnlar uchun andozalar
@@ -208,7 +216,8 @@ const P = [
 const S = [
  [/(\d+)-Smena/g,"смена №$1"],[/Mas'ul:/g,"Ответственный:"],[/Ochilgan:/g,"Открыта:"],[/Yopilgan:/g,"Закрыта:"],[/Jami kirim:/g,"Итого приход:"],[/Jami chiqim:/g,"Итого расход:"],
  [/\byopilgan\b/g,"закрыта"],[/Ochiq ·/g,"Открыта ·"],[/(\d+) soat/g,"$1 ч"],[/(\d+) daqiqa/g,"$1 мин"],[/ qoldi\b/g," осталось"],[/(\d) kg\b/g,"$1 кг"],[/(\d) ta hujjat/g,"$1 док."],
- [/(\d) l\b/g,"$1 л"],[/\bKirim:/g,"Приход:"],[/\bChiqim:/g,"Расход:"],[/· Smena:/g,"· Смена:"],[/\bDavr:/g,"Период:"]
+ [/(\d) l\b/g,"$1 л"],
+  [/, qoralama\)/g,", черновик)"],[/, tasdiq kutmoqda\)/g,", ожидает утверждения)"],[/ va yana (\d+) ta$/,", и ещё $1"],[/\bKirim:/g,"Приход:"],[/\bChiqim:/g,"Расход:"],[/· Smena:/g,"· Смена:"],[/\bDavr:/g,"Период:"]
 ];
 // ===== T5: shablonlar — server va interfeys xabarlari =====
 // O'zbekcha shablonda {} — o'zgaruvchi qism (nom, raqam, kod); ruscha
@@ -231,7 +240,8 @@ const T = [
 ['Sizda ochiq smena yo\'q. Spravochnikka yozish uchun avval smenani oching','У вас нет открытой смены. Чтобы вносить данные в справочник, сначала откройте смену'],
 ['Sizga shaxsiy (smena) parol berilmagan. Administratorga murojaat qiling','Вам не выдан личный пароль смены. Обратитесь к администратору'],
 ['Smena ochish uchun shaxsiy parolni kiriting','Для открытия смены введите личный пароль'],
-['Smenada {} ta tugallanmagan hujjat bor. Ularni o\'tkazma qiling yoki bekor qiling, so\'ng smenani yoping','В смене незавершённых документов: {1}. Проведите или отмените их, затем закройте смену'],
+['Smenada {} ta tugallanmagan hujjat bor: {}. Ularni o\'tkazma qiling yoki bekor qiling, so\'ng smenani yoping','В смене незавершённых документов: {1} — {2}. Проведите или отмените их, затем закройте смену'],
+['{}-smenani {} ochgan. Boshqa foydalanuvchining ochiq smenasiga hujjat kiritib bo\'lmaydi — hujjatni smena egasi kiritadi yoki smena yopilgach o\'z smenangizni oching','Смену №{1} открыл(а) {2}. В открытую смену другого пользователя нельзя вводить документы — документ вводит владелец смены, либо после закрытия смены откройте свою'],
 ['Shaxsiy parol {} marta noto\'g\'ri kiritildi. {} daqiqadan keyin qayta urinib ko\'ring yoki administratorga murojaat qiling','Личный пароль введён неверно {1} раз(а). Повторите через {2} мин или обратитесь к администратору'],
 ['Shaxsiy parol aniq {} ta raqamdan iborat bo\'lishi kerak','Личный пароль должен состоять ровно из {1} цифр'],
 ['Smena {} yopilgan — o\'tkazma taqiqlangan. Administrator smenani vaqtincha ochib berishi kerak','Смена {1} закрыта — проводка запрещена. Администратор должен временно открыть смену'],

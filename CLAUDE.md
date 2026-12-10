@@ -252,8 +252,9 @@ shuning uchun yangi endpoint qo'shilganda himoya o'z-o'zidan ishlaydi.
   → admin qarori. Qaror `discrepancy_approvals` jadvalida, yangi holat yo'q.
 - Tugallanmagan hujjat (qoralama, tasdiq kutayotgan) — **muallifning shaxsiy
   ishi**: boshqa operator uni ro'yxatda, jurnalda ko'rmaydi; ochsa, o'tkazma,
-  tahrir yoki bekor qilsa — 404. Shart bitta joyda: `main.visible_to()` /
-  `hidden_from()`. O'tkazma va bekor qilinganlar baza doirasida hammaga ko'rinadi.
+  tahrir yoki bekor qilsa — 404. Istisno — o'z smenasidagi hujjat (S15):
+  ko'radi, tegolmaydi (403). Shart bitta joyda: `main.visible_to()` /
+  `is_hidden()`. O'tkazma va bekor qilinganlar baza doirasida hammaga ko'rinadi.
 - O'tkazmani **faqat muallif** qiladi (admin ham boshqaning qoralamasini
   o'tkazma qilmaydi — 403). Admin boshqaning qoralamasini favqulodda bekor
   qila oladi (S5) va o'z qoralamasini o'tkazma qiladi.
@@ -305,6 +306,11 @@ Reja: `Fluxo texnik audit va reja.docx`. Bosqichlar: 1) T8+T9A ✅,
   faqat bittasi 0 bo'lsa — xato; zichlik doim 0 dan katta.
 - S14: rezervuarga (va me'yorga) faqat o'z bazasining yoki umumiy (bazasiz)
   mahsulot biriktiriladi — serverda ham (422), admin uchun ham.
+- S15: boshqa foydalanuvchi ochgan (ochiq) smenaga hujjat kiritilmaydi — admin
+  uchun ham (409, `main.not_foreign_open_shift`). Smenada begona hujjat bo'lsa
+  (eski ma'lumot), smena egasi uni ko'radi (kartochka, jurnal), lekin tegolmaydi:
+  o'tkazma / tahrir / bekor qilish — muallif yoki admin. Smena yopilmasa xabarda
+  to'sib turgan hujjatlar ro'yxati (raqam, muallif, holat).
 - S10: server xabarlari frontenddagi yagona lug'at orqali tarjima qilinadi;
   Excel varaq nomlari tarjima qilinmaydi.
 - Statuslar: yangi status qo'shilmaydi (approved/rejected — discrepancy_approvals).

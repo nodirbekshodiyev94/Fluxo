@@ -14,7 +14,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth import CurrentUser, get_current_user, require_admin, router as auth_router
-from common import db_error_text, depot_scope
+from common import db_error_text, depot_scope, status_text
 from doc_spec import (
     OPERATIONS as OP_SPEC, OPERATION_KEYS, VAGON_NORM_PCT, allowed_fields,
     calculate, required_fields,
@@ -304,7 +304,7 @@ async def post_document(document_id: int, session: AsyncSession = Depends(get_se
             # boshqaning qoralamasini o'tkazma qilmaydi: u faqat shubhali
             # hujjat bo'yicha qaror qiladi yoki favqulodda bekor qiladi (S5).
             if doc.created_by != user.id:
-                if hidden_from(user, doc):
+                if await is_hidden(session, user, doc):
                     raise HTTPException(404, f"{document_id} raqamli hujjat topilmadi")
                 raise HTTPException(403, "Hujjatni faqat uning muallifi o'tkazma qila oladi")
             if doc.status == PENDING_APPROVAL:
@@ -570,6 +570,23 @@ async def tank_product_id(session: AsyncSession, tank: Tank, requested: int | No
     return tank.product_id
 
 
+async def not_foreign_open_shift(session: AsyncSession, user: CurrentUser, shift: Shift) -> None:
+    """Qaror S15: boshqa foydalanuvchi ochgan (hali ochiq) smenaga hujjat yozilmaydi.
+
+    Aks holda hujjat smena egasining kartochkasida "begona" bo'lib qolar,
+    u smenani yopa olmas edi. Administrator uchun ham: operator smenasi
+    ochiq turganida kerakli hujjatni operatorning o'zi kiritadi. Yopiq
+    smenaga (ochib berilgan, unutilgan hujjat uchun) bu qoida tegmaydi.
+    """
+    if shift.status != "open" or shift.opened_by == user.id:
+        return
+    opener = await session.scalar(select(User.full_name).where(User.id == shift.opened_by))
+    raise HTTPException(
+        409, f"{shift.id}-smenani {opener or 'boshqa foydalanuvchi'} ochgan. Boshqa "
+             f"foydalanuvchining ochiq smenasiga hujjat kiritib bo'lmaydi — hujjatni smena "
+             f"egasi kiritadi yoki smena yopilgach o'z smenangizni oching")
+
+
 async def writable_shift(session: AsyncSession, shift_id: int, tank: Tank) -> Shift:
     """Hujjat ko'rsatilgan smenaga yozilishi mumkinligini tekshiradi.
 
@@ -717,6 +734,8 @@ async def create_document(data: DocumentIn, session: AsyncSession = Depends(get_
             else:
                 shift = await session.scalar(
                     select(Shift).where(Shift.depot_id == tank.depot_id, Shift.status == "open"))
+            if shift is not None:
+                await not_foreign_open_shift(session, user, shift)
             if shift is None:
                 # Qaysi baza ekanini aytamiz: foydalanuvchi bir nechta baza bilan
                 # ishlayotgan bo'lsa, boshqa bazada smena ochiq bo'lishi mumkin.
@@ -860,7 +879,7 @@ async def update_document(document_id: int, data: DocumentPatchIn,   # type: ign
                 select(Document).where(Document.id == document_id).with_for_update())
             if doc is None:
                 raise HTTPException(404, f"{document_id} raqamli hujjat topilmadi")
-            if hidden_from(user, doc):
+            if await is_hidden(session, user, doc):
                 # Boshqa operatorning tugallanmagan hujjati (T4)
                 raise HTTPException(404, f"{document_id} raqamli hujjat topilmadi")
             if doc.status not in EDITABLE_STATUSES:
@@ -1127,6 +1146,8 @@ class DocumentDetailOut(BaseModel):
     shift_status: str
     ttn_number: str | None
     created_by: str
+    #: Muallif id si — interfeys "bu meniki emas" ni ism bo'yicha emas, shu bilan biladi
+    created_by_id: int | None = None
     #: Hujjat tahrirlanadimi — interfeys tugmani shunga qarab ko'rsatadi
     editable: bool
     #: Forma maydonlarining joriy qiymatlari (kalitlar form-spec bilan bir xil).
@@ -1207,17 +1228,6 @@ async def list_documents(
             for r in rows]
 
 
-#: Holat va rezervuar holati nomlari foydalanuvchi xabarlari uchun (T5): xabarda
-#: 'posted' kabi ichki kod emas, o'zbekcha nom chiqadi (rus tiliga lug'at o'giradi)
-STATUS_TEXT = {"draft": "qoralama", "pending_approval": "tasdiq kutmoqda",
-               "posted": "o'tkazma qilingan", "cancelled": "bekor qilingan",
-               "active": "faol", "maintenance": "ta'mirda", "decommissioned": "hisobdan chiqarilgan"}
-
-
-def status_text(code: str) -> str:
-    return STATUS_TEXT.get(code, code)
-
-
 #: Audit jurnalidagi amal: hujjat shubhali deb topilib tasdiqqa yuborildi
 SENT_FOR_APPROVAL = "sent_for_approval"
 
@@ -1229,16 +1239,25 @@ def visible_to(user: CurrentUser):
     ishi: boshqa operatorlar uni ko'rmaydi va unga tegmaydi. O'tkazma
     qilingan va bekor qilingan hujjatlar baza doirasida hammaga ko'rinadi.
     Administrator hammasini ko'radi (qaror S5: favqulodda bekor qilish uchun).
+
+    Istisno (qaror S15): operator O'Z SMENASIDAGI hujjatni, muallifi kim
+    bo'lishidan qat'i nazar, ko'radi — aks holda smenani yopa olmay qolardi
+    va to'siq qaysi hujjat ekanini ham bilmasdi. Ko'radi, lekin tegolmaydi:
+    o'tkazma, tahrir va bekor qilish muallif yoki administratorda.
     """
     if user.role == "admin":
         return true()
-    return or_(Document.status.notin_(EDITABLE_STATUSES), Document.created_by == user.id)
+    own_shifts = select(Shift.id).where(Shift.opened_by == user.id)
+    return or_(Document.status.notin_(EDITABLE_STATUSES), Document.created_by == user.id,
+               Document.shift_id.in_(own_shifts))
 
 
-def hidden_from(user: CurrentUser, doc) -> bool:
-    """visible_to ning bitta hujjat uchun Python ko'rinishi."""
-    return (user.role != "admin" and doc.status in EDITABLE_STATUSES
-            and doc.created_by != user.id)
+async def is_hidden(session: AsyncSession, user: CurrentUser, doc) -> bool:
+    """visible_to ning bitta hujjat uchun ko'rinishi."""
+    if user.role == "admin" or doc.status not in EDITABLE_STATUSES or doc.created_by == user.id:
+        return False
+    opener = await session.scalar(select(Shift.opened_by).where(Shift.id == doc.shift_id))
+    return opener != user.id
 
 
 async def load_rejections(session: AsyncSession,
@@ -1329,6 +1348,7 @@ def build_detail(doc, line_rows, author: str, shift_status: str,
         operation=doc.operation, operation_key=operation_key, doc_date=doc.doc_date,
         status=doc.status, depot_id=doc.depot_id, shift_id=doc.shift_id,
         shift_status=shift_status, ttn_number=doc.ttn_number, created_by=author,
+        created_by_id=doc.created_by,
         # Administrator yopilgan smenadagi hujjatni ham tahrirlay oladi
         editable=(doc.status in EDITABLE_STATUSES
                   and (shift_status in ("open", "unlocked") or user.role == "admin")),
@@ -1414,7 +1434,7 @@ async def get_document(document_id: int,
     scope = depot_scope(user)
     if scope is not None and doc.depot_id not in scope:
         raise HTTPException(403, "Bu hujjat boshqa neftbazaga tegishli")
-    if hidden_from(user, doc):
+    if await is_hidden(session, user, doc):
         # Boshqa operatorning tugallanmagan hujjati — borligini ham oshkor qilmaymiz
         raise HTTPException(404, f"{document_id} raqamli hujjat topilmadi")
 
@@ -1479,7 +1499,7 @@ async def cancel_document(document_id: int, data: CancelIn,
             scope = depot_scope(user)
             if scope is not None and doc.depot_id not in scope:
                 raise HTTPException(403, "Bu hujjat boshqa neftbazaga tegishli")
-            if hidden_from(user, doc):
+            if await is_hidden(session, user, doc):
                 raise HTTPException(404, f"{document_id} raqamli hujjat topilmadi")
             if doc.status == "pending_approval":
                 raise HTTPException(

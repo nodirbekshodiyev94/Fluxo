@@ -28,7 +28,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth import CurrentUser, get_current_user, require_admin, verify_password
-from common import apply_depot_filter, db_error_text, resolve_depot
+from common import apply_depot_filter, db_error_text, resolve_depot, status_text
 from database import get_session
 from models import AuditLog, Depot, Document, Measurement, Shift, Tank, User
 
@@ -367,9 +367,21 @@ async def close_shift(data: ShiftCloseIn,
 
             total, unfinished = await document_counts(session, shift.id)
             if unfinished:
+                # Qaysi hujjatlar to'sib turgani — raqami, muallifi va holati bilan:
+                # smena egasi kimga murojaat qilishni darhol biladi (S15)
+                rows = (await session.execute(
+                    select(Document.number, User.full_name, Document.status)
+                    .join(User, User.id == Document.created_by)
+                    .where(Document.shift_id == shift.id,
+                           Document.status.in_(UNFINISHED_STATUSES))
+                    .order_by(Document.id).limit(5))).all()
+                listing = ", ".join(f"{r.number} ({r.full_name}, {status_text(r.status)})"
+                                    for r in rows)
+                if unfinished > len(rows):
+                    listing += f" va yana {unfinished - len(rows)} ta"
                 raise HTTPException(
                     409,
-                    f"Smenada {unfinished} ta tugallanmagan hujjat bor. "
+                    f"Smenada {unfinished} ta tugallanmagan hujjat bor: {listing}. "
                     f"Ularni o'tkazma qiling yoki bekor qiling, so'ng smenani yoping",
                 )
 

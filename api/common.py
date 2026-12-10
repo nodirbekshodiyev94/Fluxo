@@ -105,3 +105,14 @@ async def resolve_depot(session: AsyncSession, user: CurrentUser,
     if len(ids) == 1:
         return ids[0]
     raise HTTPException(422, "depot_id ko'rsating: bazada bir nechta neftbaza bor")
+
+
+#: Holat va rezervuar holati nomlari foydalanuvchi xabarlari uchun (T5): xabarda
+#: 'posted' kabi ichki kod emas, o'zbekcha nom chiqadi (rus tiliga lug'at o'giradi)
+STATUS_TEXT = {"draft": "qoralama", "pending_approval": "tasdiq kutmoqda",
+               "posted": "o'tkazma qilingan", "cancelled": "bekor qilingan",
+               "active": "faol", "maintenance": "ta'mirda", "decommissioned": "hisobdan chiqarilgan"}
+
+
+def status_text(code: str) -> str:
+    return STATUS_TEXT.get(code, code)

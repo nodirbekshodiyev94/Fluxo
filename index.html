@@ -839,6 +839,13 @@ nav.navgroup a.navitem.active,
 <script>
 window.APP_LANG = 'uz';
 
+/* DEMO REJIMI belgisi — sahifaning ENG BOSHIDA aniqlanadi, chunki loadAuth()
+   va boshqa boshlang'ich kod uni o'qiydi. GitHub Pages (*.github.io) da
+   server yo'q; mahalliy kompyuterda sinash uchun manzilga ?demo qo'shiladi
+   (# belgisidan OLDIN: /proto?demo#/). */
+window.FLUXO_DEMO = /\.github\.io$/i.test(location.hostname)
+  || new URLSearchParams(location.search).has('demo');
+
 /* window.storage zaxirasi.
    Prototip ma'lumotlarni window.storage orqali saqlaydi. U mavjud bo'lmagan
    muhitda (oddiy brauzer, server orqali ishlash) quyidagi oddiy qatlam
@@ -1166,6 +1173,17 @@ async function loadAuth(){
     await persistAuth();
   }
   if(!AUTH.users || !AUTH.users.length) AUTH.users = JSON.parse(JSON.stringify(DEFAULT_AUTH.users));
+  // Demo rejimi: kirish oynasidagi izohdagi login/parol doim ishlashi kerak.
+  // Brauzerda oldingi sinovlardan qolgan eski ro'yxat bo'lsa ham standart
+  // demo hisoblar (admin/admin123, user/user123) tiklanadi.
+  if(window.FLUXO_DEMO){
+    AUTH.admin = {...DEFAULT_AUTH.admin};
+    DEFAULT_AUTH.users.forEach(def => {
+      const i = AUTH.users.findIndex(us => us.username === def.username);
+      if(i >= 0) AUTH.users[i] = {...AUTH.users[i], password: def.password};
+      else AUTH.users.push(JSON.parse(JSON.stringify(def)));
+    });
+  }
 }
 async function persistAuth(){
   try{ await window.storage.set('authCredentials', JSON.stringify(AUTH)); }
@@ -1202,11 +1220,19 @@ function renderAuthScreen(){
         <div class="auth-field"><label>Login</label><input type="text" id="auth_username" autocomplete="username" onkeydown="if(event.key==='Enter')document.getElementById('auth_password').focus()"></div>
         <div class="auth-field"><label>Parol</label><input type="password" id="auth_password" autocomplete="current-password" onkeydown="if(event.key==='Enter')attemptLogin()"></div>
         <div class="auth-error" id="auth_error"></div>
+        ${demoLoginHint()}
         <button type="button" class="btn primary" style="width:100%;justify-content:center;" onclick="attemptLogin()">Kirish</button>
         <button type="button" class="auth-back" onclick="backToRoleSelect()">${ICON_BACK} Orqaga</button>
       </div>`;
     setTimeout(()=>{ const u = $('#auth_username'); if(u) u.focus(); }, 30);
   }
+}
+/* Demo rejimi (GitHub Pages): kirish oynasida demo login va parolni ko'rsatadi */
+function demoLoginHint(){
+  if(!window.FLUXO_DEMO) return '';
+  const text = SELECTED_ROLE === 'admin' ? 'Demo rejimi: login admin, parol admin123'
+             : SELECTED_ROLE === 'user' ? 'Demo rejimi: login user, parol user123' : '';
+  return text ? `<div class="auth-sub" style="margin:4px 0 10px;">${esc(text)}</div>` : '';
 }
 function selectRole(role){ SELECTED_ROLE = role; AUTH_STAGE = 'login'; renderAuthScreen(); }
 function backToRoleSelect(){ AUTH_STAGE = 'role'; SELECTED_ROLE = null; renderAuthScreen(); }
@@ -1325,6 +1351,9 @@ function formatRemaining(ms){
 function canEditDoc(doc){
   if(isAdmin()) return true;
   if(isGuest()) return false;
+  // S15: o'z smenasidagi boshqa birovning hujjati — ko'radi, tahrirlay olmaydi
+  const myId = typeof currentUserId === 'function' ? currentUserId() : null;
+  if(doc.createdById != null && myId != null && doc.createdById !== myId) return false;
   // user role
   if(!doc.shiftId) return true; // legacy docs created before shift system existed
   const openShift = getOpenShift();
@@ -4467,8 +4496,15 @@ async function loadTheme(){
 <script src="assets/js/i18n-ru.js"></script>
 
 <!-- API adapteri: ma'lumotlar brauzer o'rniga serverdan o'qiladi/yoziladi.
-     Fayl mavjud bo'lmasa prototip oldingidek mahalliy rejimda ishlaydi. -->
-<script src="assets/js/api-adapter.js"></script>
+     DEMO REJIMI: GitHub Pages (*.github.io) da server yo'q, shuning uchun u
+     yerda adapter yuklanmaydi — prototip brauzerning o'zida ishlaydi
+     (ichki demo loginlar, ma'lumotlar localStorage'da). Mahalliy kompyuterda
+     ham sinash uchun manzil oxiriga ?demo qo'shiladi. -->
+<script>
+if (!window.FLUXO_DEMO) {
+  document.write('<script src="assets/js/api-adapter.js"><\/script>');
+}
+</script>
 
 </body>
 </html>
