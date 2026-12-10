@@ -179,6 +179,44 @@ Bitta hisob: serverda `doc_spec.solve_mass_volume_density`, interfeysda
 kelsa — 0,1% moslik (S9); manfiy yo'q; zichlik 0 < z < 10; yaxlitlash kg/l —
 3 xona, zichlik — 4 xona. Hisoblangan maydon formada "avto" belgili.
 
+**Arxiv (T1)**
+
+Arxivlash = soft delete (`is_active=false`, rezervuarda `status='decommissioned'`),
+jismonan o'chirish emas. Modul — `api/archive.py`:
+- `GET /archive?kind=` — barcha turlar (depots, products, counterparties,
+  tanks, lookups, loss_norms, users), faqat admin;
+- `POST /archive/{kind}/{id}/restore` — o'sha id bilan qayta faollashtiradi
+  (bog'lanishlar saqlanadi), audit `restored`, faqat admin;
+- konflikt (`restore_conflict`, 409): ota neftbaza / mahsulot arxivda,
+  faollar orasida nom (kod, STIR) band, foydalanuvchi bazasi arxivda,
+  yozuv arxivda emas. PATCH orqali qayta faollashtirishda ham shu tekshiruv;
+- ro'yxatlar (`/refs/*`): operator va mehmonga arxiv **hech qachon**
+  qaytmaydi; admin uchun standart — qaytadi (adapter arxivdagini nom bo'yicha
+  qaytaradi, shunga tayanadi), `include_archived=false` bilan o'chiriladi.
+Interfeys: Ma'lumotnomalar → "Arxiv" (faqat admin): tur filtri, qidiruv,
+"Tiklash" + tasdiq; konflikt sababi toast'da.
+
+**Tillar — o'zbek va rus (T5)**
+
+Manba matnlar o'zbekcha (lotin). Rus tili — `assets/js/i18n-ru.js` (yagona
+joy, index.html dan chiqarilgan): `D` — aniq iboralar, `CR` — katta harfli
+sarlavhalar, `P`/`S` — dinamik andozalar, `T` — **shablonlar** (server va
+interfeys xabarlari: o'zbekcha `{}` o'rinlari bilan, ruscha `{1}`, `{2}`).
+"yorliq: xabar" va "... — va yana N ta xabar" qismlab tarjima qilinadi.
+Yangi chizilgan elementlar MutationObserver bilan tarjima qilinadi.
+- Yangi interfeys matni yoki server xabari qo'shilsa — `i18n-ru.js` ga ham
+  qo'shing. `tests/test_i18n.py` barcha sahifa/forma/oynalarni ikkala tilda
+  aylanadi, `api/*.py` dagi xabarlarni va `toast()/askConfirm()/notes.push()`
+  matnlarini avtomatik yig'adi: tarjimasizi bo'lsa — yiqiladi.
+- O'zbekcha interfeysda kirill harfi va "Provodka" yo'q — "O'tkazma" (test
+  tekshiradi). Baza triggeridagi "provodka" `common.db_error_text` da
+  almashtiriladi.
+- Server xabarlarida ichki kod emas, o'zbekcha nom: holatlar
+  (`main.status_text`: qoralama, tasdiq kutmoqda, o'tkazma qilingan ...),
+  kontragent va ro'yxat turlari (`archive.py`).
+- Tarjima qilinmaydi: ma'lumotlar (rezervuar, mahsulot, kontragent, odam
+  nomlari, hujjat raqamlari) va Excel varaq nomlari (S10).
+
 **Rollar**
 
 | Rol | Huquqlar |
@@ -245,7 +283,7 @@ qaytariladi.
 ## 09.12.2026 da qabul qilingan qarorlar (9 ta vazifa rejasi)
 
 Reja: `Fluxo texnik audit va reja.docx`. Bosqichlar: 1) T8+T9A ✅,
-2) T9B+T3 ✅, 3) T4 ✅, 4) T2+T6+T7 ✅, 5) T1, 6) T5.
+2) T9B+T3 ✅, 3) T4 ✅, 4) T2+T6+T7 ✅, 5) T1 ✅, 6) T5 ✅.
 
 - S1: ko'p bazali operatorning "o'z bazasi" — ochiq smenasi turgan baza.
 - S2: operator o'z bazasidagi va umumiy spravochniklarni (kontragent,
@@ -316,6 +354,8 @@ Bajarilgan:
 - Tugallanmagan hujjatlar kartochkasi: o'tkazma, admin tasdig'i, jurnaldan o'chirish
 - Hujjatlar jarayoni (T4): muallif qoidasi, rad etish qoralamaga qaytaradi, audit
 - Spravochnik huquqlari (T2), me'yor arxivi (T6, 0008), kg/litr/zichlik avtohisobi (T7)
+- Arxiv bo'limi va tiklash (T1): `GET /archive`, `POST /archive/{kind}/{id}/restore`
+- O'zbek va rus tili to'liq (T5): lug'at `assets/js/i18n-ru.js`, `tests/test_i18n.py`
 
 Qolgan ishlar (taxminiy tartibda):
 

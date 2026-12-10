@@ -954,6 +954,104 @@
     }
   }
 
+  /* ====================================================================
+     T1: Arxiv bo'limi (faqat administrator).
+     Arxivlash = soft delete: yozuv o'chirilmaydi. "Tiklash" uni O'SHA id
+     bilan qaytaradi — hujjatlar, harakatlar va boshqa bog'lanishlar
+     saqlanadi. Konflikt bo'lsa (ota yozuv arxivda, nom band) server 409
+     va sababini qaytaradi — u shu yerda ko'rsatiladi.
+     ==================================================================== */
+  const ARCHIVE_KINDS = [
+    ['', 'Barcha turlar'], ['products', 'Nomenklatura'], ['counterparties', 'Kontragentlar'],
+    ['tanks', 'Rezervuarlar'], ['loss_norms', "Me'yoriy yo'qotish"], ['lookups', "Ro'yxat qiymatlari"],
+    ['depots', 'Neftbazalar'], ['users', 'Foydalanuvchilar'],
+  ];
+  let ARCHIVE_KIND = '';
+  let ARCHIVE_ROWS = null;       // null — hali yuklanmagan
+  let ARCHIVE_ERROR = '';
+  let ARCHIVE_SEARCH = '';
+
+  async function loadArchive() {
+    ARCHIVE_ERROR = '';
+    try {
+      const q = ARCHIVE_KIND ? `?kind=${encodeURIComponent(ARCHIVE_KIND)}` : '';
+      ARCHIVE_ROWS = (await request('/archive' + q)).data;
+    } catch (e) {
+      ARCHIVE_ROWS = [];
+      ARCHIVE_ERROR = e.message || String(e);
+    }
+    if (typeof REF_TAB !== 'undefined' && REF_TAB === 'archive') renderRoute();
+  }
+
+  function archiveDate(iso) {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    return isNaN(d) ? '—' : d.toLocaleString('uz-UZ', { dateStyle: 'short', timeStyle: 'short' });
+  }
+
+  window.renderArchivePage = function () {
+    if (!isAdmin()) return '';
+    if (ARCHIVE_ROWS === null) { loadArchive(); }
+    const kinds = ARCHIVE_KINDS.map(([k, l]) =>
+      `<option value="${k}"${k === ARCHIVE_KIND ? ' selected' : ''}>${esc(l)}</option>`).join('');
+    const q = ARCHIVE_SEARCH.trim().toLowerCase();
+    const rows = (ARCHIVE_ROWS || []).filter(r => !q
+      || [r.name, r.details, r.depot, r.kind_label].some(v => String(v || '').toLowerCase().includes(q)));
+    const body = ARCHIVE_ROWS === null
+      ? `<div class="hint" style="padding:14px;">Yuklanmoqda…</div>`
+      : ARCHIVE_ERROR
+        ? `<div class="hint" style="padding:14px;color:var(--danger);">${esc(ARCHIVE_ERROR)}</div>`
+        : rows.length ? `<div class="tablewrap"><table class="datatable" id="archive_table">
+            <thead><tr><th>Turi</th><th>Nomi</th><th>Tafsilot</th><th>Neftbaza</th><th>Oxirgi o'zgarish</th><th></th></tr></thead>
+            <tbody>${rows.map(r => `<tr data-kind="${esc(r.kind)}" data-id="${r.id}">
+              <td>${esc(r.kind_label)}</td><td>${esc(r.name)}</td><td>${esc(r.details || '—')}</td>
+              <td>${esc(r.depot || '—')}</td><td>${archiveDate(r.changed_at)}</td>
+              <td style="width:1%;white-space:nowrap;"><button class="btn sm" onclick="restoreArchived('${esc(r.kind)}', ${r.id})">Tiklash</button></td>
+            </tr>`).join('')}</tbody></table></div>`
+          : emptyBlock();
+    return `
+    <div class="card">
+      <div class="cardhead"><div><h2>${ICON_BOX} Arxiv</h2>
+        <div class="sub">Arxivga olingan yozuvlar. Tiklangan yozuv avvalgi raqami va barcha bog'lanishlari bilan qaytadi.</div></div></div>
+      <div class="fieldgrid" style="grid-template-columns:240px 1fr auto;">
+        <div class="field"><label>Turi</label><select id="archive_kind" onchange="setArchiveKind(this.value)">${kinds}</select></div>
+        <div class="field"><label>Qidiruv</label><input type="text" id="archive_search" value="${esc(ARCHIVE_SEARCH)}" placeholder="Nomi, kodi, neftbaza…" oninput="setArchiveSearch(this.value)"></div>
+        <div class="field"><label>&nbsp;</label><button class="btn" onclick="reloadArchive()">Yangilash</button></div>
+      </div>
+      <div class="hint" style="margin:6px 0 10px;">Jami: <b id="archive_count">${rows.length}</b></div>
+      ${body}
+    </div>`;
+  };
+
+  window.setArchiveKind = function (kind) { ARCHIVE_KIND = kind; ARCHIVE_ROWS = null; renderRoute(); };
+  window.reloadArchive = function () { ARCHIVE_ROWS = null; renderRoute(); };
+  window.setArchiveSearch = function (value) {
+    ARCHIVE_SEARCH = value;
+    const pos = document.getElementById('archive_search')?.selectionStart;
+    renderRoute();
+    const el = document.getElementById('archive_search');
+    if (el) { el.focus(); if (pos != null) el.setSelectionRange(pos, pos); }
+  };
+
+  window.restoreArchived = function (kind, id) {
+    const row = (ARCHIVE_ROWS || []).find(r => r.kind === kind && r.id === id);
+    if (!row) return;
+    askConfirm(`${row.kind_label} "${row.name}" arxivdan tiklansinmi? `
+      + `Yozuv avvalgi raqami va barcha bog'lanishlari bilan qaytadi.`, async function () {
+      try {
+        await request(`/archive/${kind}/${id}/restore`, { method: 'POST' });
+        toast(`"${row.name}" tiklandi`, 'ok');
+        // Ma'lumotnomalar va ro'yxatlar yangilanadi — tiklangan yozuv darhol ko'rinadi
+        await loadRefs();
+        applyRefsToDB();
+        ARCHIVE_ROWS = null;
+        renderRoute();
+      } catch (e) {
+        toast(e.message || String(e), 'danger');
+      }
+    }, 'Tiklash');
+  };
+
   /* Saqlash. Hujjatlar serverda yoziladi, spravochniklar ham serverga
      yuboriladi. Qolgan qismlar (boshlang'ich qoldiqlar, rezervuar
      kalibrovkasi, tashkilotlar) hali API da yo'q — ular oldingidek
@@ -1405,7 +1503,8 @@
             : (doc.rejectionReason
                 ? `<div class="hint" style="margin-top:4px;white-space:normal;color:var(--danger);">Administrator: ${esc(doc.rejectionReason)}</div>`
                 : ''));
-      return `<tr>
+      // data-doc-id — serverdagi yagona id: hujjat raqami bazalar orasida takrorlanishi mumkin
+      return `<tr data-doc-id="${esc(String(doc.serverId || ''))}">
         <td><div style="white-space:nowrap;font-family:var(--font-mono);">${esc(doc.docNumber || '—')}</div>
             <div class="hint">${esc(TYPE_LABELS[docType] || docType)} · ${fmtDate(doc.opDate)}</div></td>
         <td>${esc(doc.base || '—')}</td>

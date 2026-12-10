@@ -370,7 +370,7 @@ async def close_shift(data: ShiftCloseIn,
                 raise HTTPException(
                     409,
                     f"Smenada {unfinished} ta tugallanmagan hujjat bor. "
-                    f"Ularni provodka qiling yoki bekor qiling, so'ng smenani yoping",
+                    f"Ularni o'tkazma qiling yoki bekor qiling, so'ng smenani yoping",
                 )
 
             await save_measurements(session, shift.id, resolved_depot,

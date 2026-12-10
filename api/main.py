@@ -28,6 +28,7 @@ from models import (
     AuditLog, Counterparty, Depot, DiscrepancyApproval, Document, DocumentLine, LossNorm,
     Measurement, MovementLedger, Product, Role, Shift, Tank, User,
 )
+from archive import router as archive_router
 from refs import router as refs_router
 from shifts import router as shifts_router, shift_writable
 from balance import capacity_error, tank_balance
@@ -37,6 +38,7 @@ app = FastAPI(title="NeftBaza Pro API")
 app.include_router(auth_router)
 app.include_router(shifts_router)
 app.include_router(refs_router)
+app.include_router(archive_router)
 app.include_router(users_router)
 
 # ---------------------------------------------------------------------------
@@ -307,20 +309,20 @@ async def post_document(document_id: int, session: AsyncSession = Depends(get_se
                 raise HTTPException(403, "Hujjatni faqat uning muallifi o'tkazma qila oladi")
             if doc.status == PENDING_APPROVAL:
                 raise HTTPException(
-                    409, f"{doc.number} hujjati administrator tasdig'ini kutmoqda. "
-                         f"Qaror POST /documents/{doc.id}/approval orqali qabul qilinadi"
+                    409, f"{doc.number} hujjati administrator tasdig'ini kutmoqda — "
+                         f"qarorni administrator qabul qiladi"
                 )
             if doc.status != DRAFT:
                 raise HTTPException(
-                    409, f"{doc.number} hujjati '{doc.status}' holatida. "
-                         f"Faqat '{DRAFT}' holatidagi hujjatni provodka qilish mumkin"
+                    409, f"{doc.number} hujjati \"{status_text(doc.status)}\" holatida. "
+                         f"Faqat qoralama hujjatni o'tkazma qilish mumkin"
                 )
             # Yuk hali yo'lda — fakt o'lchovlari yo'q, hujjat qoralama bo'lib qoladi
             if doc.cargo_status == "on_road":
                 raise HTTPException(
                     409, f"{doc.number} hujjatida yuk holati \"yo'lda\". "
-                         f"Mahsulot yetib kelgach, fakt ko'rsatkichlarini kiritib "
-                         f"(PATCH /documents/{doc.id}) keyin provodka qiling"
+                         f"Mahsulot yetib kelgach, fakt ko'rsatkichlarini kiritib, "
+                         f"keyin o'tkazma qiling"
                 )
 
             lines = await load_lines(session, doc)
@@ -393,7 +395,7 @@ async def post_document(document_id: int, session: AsyncSession = Depends(get_se
             "reasons": reasons,
             "warnings": warnings,
             "message": "Tizim operatsiyani shubhali deb topdi. "
-                       "Provodka uchun administrator tasdig'i kerak",
+                       "O'tkazma uchun administrator tasdig'i kerak",
         })
 
     return PostingOut(document_id=doc.id, number=doc.number, status=doc.status,
@@ -697,7 +699,7 @@ async def create_document(data: DocumentIn, session: AsyncSession = Depends(get_
             if scope is not None and tank.depot_id not in scope:
                 raise HTTPException(403, "Bu rezervuar boshqa neftbazaga tegishli")
             if tank.status != "active":
-                raise HTTPException(422, f"{tank.code} rezervuari '{tank.status}' holatida")
+                raise HTTPException(422, f"{tank.code} rezervuari \"{status_text(tank.status)}\" holatida")
 
 
             product_id = await tank_product_id(session, tank, data.product_id)
@@ -863,8 +865,8 @@ async def update_document(document_id: int, data: DocumentPatchIn,   # type: ign
                 raise HTTPException(404, f"{document_id} raqamli hujjat topilmadi")
             if doc.status not in EDITABLE_STATUSES:
                 raise HTTPException(
-                    409, f"{doc.number} hujjati '{doc.status}' holatida va tahrirlanmaydi. "
-                         f"Faqat {' yoki '.join(EDITABLE_STATUSES)} holatidagi hujjat tahrirlanadi")
+                    409, f"{doc.number} hujjati \"{status_text(doc.status)}\" holatida va tahrirlanmaydi. "
+                         f"Faqat qoralama yoki tasdiq kutayotgan hujjat tahrirlanadi")
             if user.role != "admin" and doc.created_by != user.id:
                 raise HTTPException(403, "Hujjatni faqat muallifi yoki administrator tahrirlaydi")
 
@@ -913,7 +915,7 @@ async def update_document(document_id: int, data: DocumentPatchIn,   # type: ign
             if scope is not None and tank.depot_id not in scope:
                 raise HTTPException(403, "Bu rezervuar boshqa neftbazaga tegishli")
             if tank.status != "active":
-                raise HTTPException(422, f"{tank.code} rezervuari '{tank.status}' holatida")
+                raise HTTPException(422, f"{tank.code} rezervuari \"{status_text(tank.status)}\" holatida")
 
 
             # Hujjat boshqa bazaga ko'chirilmaydi: u o'z bazasining smenasida turadi
@@ -1047,8 +1049,8 @@ async def decide_discrepancy(document_id: int, data: ApprovalIn,
                 raise HTTPException(404, f"{document_id} raqamli hujjat topilmadi")
             if doc.status != "pending_approval":
                 raise HTTPException(
-                    409, f"{doc.number} hujjati '{doc.status}' holatida. "
-                         f"Qaror faqat 'pending_approval' holatidagi hujjat uchun qabul qilinadi"
+                    409, f"{doc.number} hujjati \"{status_text(doc.status)}\" holatida. "
+                         f"Qaror faqat tasdiq kutayotgan hujjat uchun qabul qilinadi"
                 )
 
             lines = await load_lines(session, doc)
@@ -1203,6 +1205,17 @@ async def list_documents(
     rows = (await session.execute(stmt)).mappings().all()
     return [DocumentRowOut(document_id=r["id"], **{k: v for k, v in r.items() if k != "id"})
             for r in rows]
+
+
+#: Holat va rezervuar holati nomlari foydalanuvchi xabarlari uchun (T5): xabarda
+#: 'posted' kabi ichki kod emas, o'zbekcha nom chiqadi (rus tiliga lug'at o'giradi)
+STATUS_TEXT = {"draft": "qoralama", "pending_approval": "tasdiq kutmoqda",
+               "posted": "o'tkazma qilingan", "cancelled": "bekor qilingan",
+               "active": "faol", "maintenance": "ta'mirda", "decommissioned": "hisobdan chiqarilgan"}
+
+
+def status_text(code: str) -> str:
+    return STATUS_TEXT.get(code, code)
 
 
 #: Audit jurnalidagi amal: hujjat shubhali deb topilib tasdiqqa yuborildi
@@ -1471,13 +1484,13 @@ async def cancel_document(document_id: int, data: CancelIn,
             if doc.status == "pending_approval":
                 raise HTTPException(
                     409,
-                    f"{doc.number} hujjati administrator tasdig'ini kutmoqda. "
-                    f"Qaror POST /documents/{doc.id}/approval orqali qabul qilinadi",
+                    f"{doc.number} hujjati administrator tasdig'ini kutmoqda — "
+                    f"qarorni administrator qabul qiladi",
                 )
             if doc.status != "draft":
                 raise HTTPException(
                     409,
-                    f"{doc.number} hujjati '{doc.status}' holatida. "
+                    f"{doc.number} hujjati \"{status_text(doc.status)}\" holatida. "
                     f"Faqat qoralama hujjatni bekor qilish mumkin",
                 )
             if doc.created_by != user.id and user.role != "admin":

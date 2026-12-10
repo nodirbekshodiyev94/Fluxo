@@ -794,7 +794,7 @@ nav.navgroup a.navitem.active,
 </head>
 <body>
 <div id="authOverlay" class="auth-overlay"></div>
-<button type="button" id="authLangBtn" class="auth-lang-btn" title="Til / Язык" onclick="toggleLang()">RU</button>
+<button type="button" id="authLangBtn" class="auth-lang-btn" title="Tilni almashtirish" onclick="toggleLang()">RU</button>
 <div id="shell" style="display:none;">
   <aside id="sidebar">
     <div id="brand">
@@ -814,7 +814,7 @@ nav.navgroup a.navitem.active,
       </div>
       <div class="actions">
         <span id="roleBadge"></span>
-        <button class="btn icon ghost" id="langbtn" title="Til / Язык" onclick="toggleLang()" style="font-weight:700;font-size:12px;letter-spacing:.5px;">RU</button>
+        <button class="btn icon ghost" id="langbtn" title="Tilni almashtirish" onclick="toggleLang()" style="font-weight:700;font-size:12px;letter-spacing:.5px;">RU</button>
         <button class="btn icon ghost" id="themebtn" title="Tun/kun rejimi" onclick="toggleTheme()"><svg class="icn" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5Z"/></svg></button>
         <button class="btn icon ghost" id="logoutbtn" title="Chiqish" onclick="confirmLogout()"><svg class="icn" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg"><path d="M14 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-4"/><path d="M10 8l-4 4 4 4"/><path d="M6 12h9"/></svg></button>
         <button class="btn icon ghost" id="menubtn"><svg class="icn" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
@@ -3311,14 +3311,26 @@ function renderRealizatsiya(){
 /* ---------------- Ma'lumotnomalar (справочники) ---------------- */
 let REF_TAB = 'bases';
 function renderRefsPage(){
+  // T1: "Arxiv" bo'limi faqat administratorga (ro'yxat va tiklash — api-adapter.js)
+  if(REF_TAB === 'archive' && !isAdmin()) REF_TAB = Object.keys(REF_DEFS)[0];
   const tabs = Object.entries(REF_DEFS).map(([k,d])=>`
     <button class="tabbtn ${k===REF_TAB?'active':''}" onclick="REF_TAB='${k}';REF_NORM_EDIT=null;renderRoute();">${d.icon} ${esc(d.label)}</button>
-  `).join('');
+  `).join('') + (isAdmin() ? `
+    <button class="tabbtn ${REF_TAB==='archive'?'active':''}" id="ref_tab_archive" onclick="REF_TAB='archive';REF_NORM_EDIT=null;renderRoute();">${ICON_BOX} Arxiv</button>` : '');
+
+  if(REF_TAB === 'archive'){
+    return `
+    <div class="card">
+      <div class="cardhead"><div><h2>${ICON_BOOK} Ma'lumotnomalar</h2><div class="sub">Tizim bo'ylab tanlov ro'yxatlari uchun asosiy manba</div></div></div>
+      <div class="tabs">${tabs}</div>
+    </div>
+    ${typeof renderArchivePage === 'function' ? renderArchivePage() : ''}`;
+  }
 
   if(REF_TAB === 'reservoirs'){
     return `
     <div class="card">
-      <div class="cardhead"><div><h2>${ICON_BOOK} Ma'lumotnomalar (справочники)</h2><div class="sub">Tizim bo'ylab tanlov ro'yxatlari uchun asosiy manba</div></div></div>
+      <div class="cardhead"><div><h2>${ICON_BOOK} Ma'lumotnomalar</h2><div class="sub">Tizim bo'ylab tanlov ro'yxatlari uchun asosiy manba</div></div></div>
       <div class="tabs">${tabs}</div>
     </div>
     ${renderReservoirCalibPage()}`;
@@ -3326,7 +3338,7 @@ function renderRefsPage(){
   if(REF_TAB === 'nomenclature'){
     return `
     <div class="card">
-      <div class="cardhead"><div><h2>${ICON_BOOK} Ma'lumotnomalar (справочники)</h2><div class="sub">Tizim bo'ylab tanlov ro'yxatlari uchun asosiy manba</div></div></div>
+      <div class="cardhead"><div><h2>${ICON_BOOK} Ma'lumotnomalar</h2><div class="sub">Tizim bo'ylab tanlov ro'yxatlari uchun asosiy manba</div></div></div>
       <div class="tabs">${tabs}</div>
     </div>
     ${renderNomenclaturePage()}`;
@@ -3381,7 +3393,7 @@ function renderRefsPage(){
 
   return `
     <div class="card">
-      <div class="cardhead"><div><h2>${ICON_BOOK} Ma'lumotnomalar (справочники)</h2><div class="sub">Tizim bo'ylab tanlov ro'yxatlari uchun asosiy manba</div></div></div>
+      <div class="cardhead"><div><h2>${ICON_BOOK} Ma'lumotnomalar</h2><div class="sub">Tizim bo'ylab tanlov ro'yxatlari uchun asosiy manba</div></div></div>
       <div class="tabs">${tabs}</div>
       ${(isGuest()||(REF_TAB==='bases'&&isUser())) ? '' : `<div class="formsection"><div class="fstitle">Yangi yozuv qo'shish — ${esc(def.label)}</div>${addFormHtml}</div>`}
       <div class="formsection"><div class="fstitle">Ro'yxat <span class="badge-num">${items.length}</span></div>${listHtml}</div>
@@ -4451,208 +4463,8 @@ async function loadTheme(){
 })();
 </script>
 
-<script id="i18n-ru">
-/* ===== RU tarjima qatlami (faqat UI matnlari; business logic'ga tegmaydi) ===== */
-(function(){
-const N = s => s.replace(/[‘’ʻʼ`]/g,"'").replace(/\s+/g,' ').trim();
-const D = {
-// Sidebar / sahifalar
-"Boshqaruv paneli":"Панель управления","BOSHQARUV TIZIMI":"СИСТЕМА УПРАВЛЕНИЯ","Kirim":"Приход","Chiqim":"Расход","Kirim-chiqim":"Приход-расход",
-"Avtotransport":"Автотранспорт","Vagon":"Вагон","Ishlab chiqarish":"Производство","Ishlab chiqarish operatsiyasi":"Производственная операция",
-"Zavoddan (qurilmadan)":"С завода (с установки)","Zavodga (qurilmaga)":"На завод (на установку)","Ortiqcha":"Излишки","Kamomad":"Недостача (списание)",
-"Inventarizatsiya":"Инвентаризация","Hisobotlar":"Отчёты","Moddiy hisobot":"Материальный отчёт","Smena harakati":"Движение за смену",
-"Smena bo'yicha harakat":"Движение за смену","Realizatsiya":"Реализация","Ma'lumotnomalar":"Справочники","Ma'lumotnomalar (справочники)":"Справочники",
-"Login sozlamalari":"Настройки входа","Login / parol sozlamalari":"Настройки логина / пароля","Tun/kun rejimi":"Ночной/дневной режим","Chiqish":"Выход",
-// Rollar / login
-"Administrator":"Администратор","Foydalanuvchi":"Пользователь","Foydalanuvchilar":"Пользователи","Mehmon":"Гость","Rolingizni tanlang":"Выберите роль",
-"Login va parolni kiriting":"Введите логин и пароль","Login":"Логин","Parol":"Пароль","Kirish":"Войти","Tizimga kirish":"Вход в систему","Orqaga":"Назад",
-// Dashboard
-"Bugungi kirim":"Приход за сегодня","Bugungi chiqim":"Расход за сегодня","Bugungi operatsiyalar":"Операции за сегодня","Operatsiyalar":"Операции",
-"Rezervuarlar to'lganligi":"Заполненность резервуаров","Rezervuarlar holati":"Состояние резервуаров","So'nggi harakatlar":"Последние движения",
-"Barcha bazalar bo'yicha real vaqt hisob-kitobi (kirim − chiqim)":"Расчёт в реальном времени по всем базам (приход − расход)",
-"Smena boshqaruvi":"Управление сменой","Smena yopiq":"Смена закрыта","Smena ochish":"Открыть смену","Smenani yopish":"Закрыть смену",
-"Qayta ochilgan smena":"Повторно открытая смена","Kirish / Davom ettirish":"Войти / Продолжить","Tasdiqlash va ochish":"Подтвердить и открыть",
-"Admin tomonidan vaqtinchalik ruxsat berilgan yopiq smena(lar) — tanlang va kiring, ma'lumot kiritishni davom ettirasiz":"Закрытые смены, временно открытые администратором — выберите и войдите, чтобы продолжить ввод данных",
-"Hujjat kiritishni boshlash uchun avval smenani oching":"Чтобы начать ввод документов, сначала откройте смену",
-"Hali harakat yo'q — chap menyudan hujjat kiriting":"Движений пока нет — введите документ через левое меню","Bu smenada hujjat kiritilmagan":"В этой смене документы не вводились",
-"Hali smena yo'q":"Смен пока нет","Bu neftbazada rezervuar yo'q":"На этой нефтебазе нет резервуаров","Tushirib olinmagan mahsulotlar":"Неразгруженные продукты",
-"Yakuniy qoldiq":"Конечный остаток","Boshlang'ich qoldiq":"Начальный остаток","Yakuniy yo'ldagi qoldiq":"Конечный остаток в пути","Boshlang'ich yo'ldagi qoldiq":"Начальный остаток в пути",
-"Qoldiq":"Остаток","ta hujjat":"док.","kg":"кг","Kg":"Кг","Faol":"Активна","Yopiq":"Закрыта","Ochiq":"Открыта","Ochilgan":"Открыта","Yopilgan":"Закрыта",
-"Avto kirim":"Приход авто","Avto chiqim":"Расход авто","Vagon kirim":"Приход вагон","Vagon chiqim":"Расход вагон","Qurilmadan":"С установки","Qurilmaga":"На установку",
-// Jadval / forma yorliqlari
-"Sana":"Дата","Sana ↓":"Дата ↓","Sana (dan)":"Дата (с)","Sana (gacha)":"Дата (по)","Vaqt":"Время","Oy":"Месяц","Turi":"Тип","Baza":"База","Baza:":"База:","Neftbaza":"Нефтебаза",
-"Nomenklatura":"Номенклатура","Nomenklatura nomi":"Наименование номенклатуры","Mahsulot (Nomenklatura)":"Продукт (номенклатура)","Smena":"Смена","Miqdor, kg":"Количество, кг",
-"Izoh":"Примечание","F.I.Sh":"Ф.И.О.","Tashkilot":"Организация","Kontragent":"Контрагент","Avto":"Авто","Tank":"Резервуар","Zichlik":"Плотность","Harorat":"Температура",
-"Operatsiya":"Операция","Yo'nalish":"Направление","Holati":"Статус","Muallif":"Автор","Nomi":"Наименование","Hujjat №":"Документ №","Hisobot №":"Отчёт №",
-"Hujjat turi":"Тип документа","Hujjat ma'lumotlari":"Данные документа","Mas'ul shaxs":"Ответственное лицо","Biriktirilgan Neftbaza":"Закреплённая нефтебаза",
-"Shaxsiy parol":"Личный пароль","Shaxsiy parol (smena tasdig'i uchun)":"Личный пароль (для подтверждения смены)","Parol (interfeysga kirish uchun)":"Пароль (для входа в интерфейс)",
-"Yangi parol":"Новый пароль","Netto, kg":"Нетто, кг","Sig'imi, kg":"Вместимость, кг","Kamomad, kg":"Недостача, кг","Ortiqcha, kg":"Излишки, кг","Yo'qotish, kg":"Потери, кг",
-"Sof farq, kg":"Чистая разница, кг","Olindi, kg":"Получено, кг","Sarflandi, kg":"Израсходовано, кг","Qabul qilingan, kg":"Принято, кг","Kirim qilindi, kg":"Оприходовано, кг",
-"Farq (fakt − nakladnoy), kg":"Разница (факт − накладная), кг","Kamomad(-) / Ortiqcha(+), kg":"Недостача(-) / Излишки(+), кг","Ruxsat etilgan chegara (0.65%), kg":"Допустимый предел (0,65%), кг",
-"Texnologik yo'qotish":"Технологические потери","Jami kirim":"Итого приход","Jami chiqim":"Итого расход","Jami kirim:":"Итого приход:","Jami chiqim:":"Итого расход:",
-"KIRIM (JAMI)":"ПРИХОД (ИТОГО)","CHIQIM (JAMI)":"РАСХОД (ИТОГО)","JAMI":"ИТОГО","Jami / o'rtacha":"Итого / среднее","Jami olindi":"Итого получено","Jami sarflandi":"Итого израсходовано",
-"Jami realizatsiya":"Итого реализация","Kirim (IN)":"Приход (IN)","Chiqim (OUT)":"Расход (OUT)","Kirim — mahsulot (Oprihodovano)":"Приход — продукт (оприходовано)",
-"Chiqim — komponent (Izrasxodovano)":"Расход — компонент (израсходовано)","Qurilmaga berildi":"Передано на установку","Qurilmadan qabul":"Принято с установки",
-"Boshlanish sanasi":"Дата начала","Tugash sanasi":"Дата окончания","Jadval turi":"Тип таблицы","Manba modul":"Модуль-источник","Sabab":"Причина","Tafsilot":"Детали",
-"Yakuniy hisob-kitob (avtomatik)":"Итоговый расчёт (автоматически)","Asosiy ro'yxat (rezervuarlar)":"Основной список (резервуары)","Ro'yxat":"Список",
-"Hisobdan chiqarish":"Списание","Realizatsiya — umumiy":"Реализация — общая","Inventarizatsiya jurnali":"Журнал инвентаризации","Harakatlar tarixi —":"История движений —",
-// Select / empty state
-"— tanlang —":"— выберите —","— Neftbazani tanlang —":"— Выберите нефтебазу —","— Barcha Neftbazalar —":"— Все нефтебазы —","— biriktirilmagan —":"— не закреплено —",
-"Barchasi":"Все","Avval Neftbazani tanlang":"Сначала выберите нефтебазу","Avval Neftbaza va Rezervuarni tanlang":"Сначала выберите нефтебазу и резервуар",
-"Hali yozuv yo'q":"Записей пока нет","Hali hujjat kiritilmagan":"Документы ещё не введены","Ma'lumot yo'q":"Нет данных","Hali element qo'shilmagan":"Элементы ещё не добавлены",
-"Tanlangan filtrlar bo'yicha yozuv topilmadi":"По выбранным фильтрам записей не найдено","Ushbu mahsulot bo'yicha harakat topilmadi":"По этому продукту движений не найдено",
-"Realizatsiyaga chiqim hali yo'q":"Расходов на реализацию пока нет","Ma'lumotnomada nomenklatura yo'q":"В справочнике нет номенклатуры","Ma'lumotlar yuklanmoqda…":"Загрузка данных…",
-"Bu bo'limga faqat administrator kira oladi":"В этот раздел может войти только администратор","Ikki marta bosilgan mahsulot:":"Выбранный продукт:",
-// Tugmalar
-"Saqlash":"Сохранить","Bekor qilish":"Отмена","Tahrirlash":"Редактировать","O'chirish":"Удалить","Ko'rish":"Просмотр","Qidiruv":"Поиск","Qidirish":"Поиск","Filtr":"Фильтр",
-"Filtrni tozalash":"Сбросить фильтр","Yopish":"Закрыть","Tasdiqlash":"Подтвердить","Qo'shish":"Добавить","Yangi element":"Новый элемент","Jurnalga qaytish":"Вернуться к журналу",
-"Chop etish":"Печать","Excelga eksport":"Экспорт в Excel","Hisobotni ko'rsatish":"Показать отчёт","To'liq oynada":"На весь экран","Oynadan chiqish (Esc)":"Выйти из окна (Esc)",
-"Ruxsat berish":"Разрешить","Qulflash":"Заблокировать","Kamomad kiritish":"Ввести недостачу","Ortiqcha kiritish":"Ввести излишки","Qatorni o'chirish":"Удалить строку",
-"Saralash yo'nalishi":"Направление сортировки","Smena yopilgan":"Смена закрыта","Harakatlar tarixini ko'rish uchun ikki marta bosing":"Дважды нажмите для просмотра истории движений",
-// Placeholder
-"Qidirish uchun yozing…":"Введите текст для поиска…","Hujjat №, izoh, tank, tashkilot...":"Документ №, примечание, резервуар, организация...","Familiya Ism":"Фамилия Имя","Masalan, AI-92":"Например, AI-92",
-// Modal / tasdiqlash
-"Tasdiqlaysizmi?":"Вы подтверждаете?","Bu amalni bekor qilib bo'lmaydi.":"Это действие нельзя отменить.","Ha, o'chirish":"Да, удалить","Ha, chiqish":"Да, выйти","Tizimdan chiqmoqchimisiz?":"Выйти из системы?",
-"Bu elementni o'chirmoqchimisiz?":"Удалить этот элемент?","Bu foydalanuvchini o'chirmoqchimisiz?":"Удалить этого пользователя?","Bu nomenklaturani o'chirmoqchimisiz?":"Удалить эту номенклатуру?",
-"Bu yozuvni o'chirmoqchimisiz?":"Удалить эту запись?","Bu hujjatni o'chirmoqchimisiz? Bu amalni ortga qaytarib bo'lmaydi.":"Удалить этот документ? Это действие нельзя отменить.",
-"Smenani yopmoqchimisiz? Yopilgandan so'ng ma'lumotlar admin ruxsatisiz o'zgartirilmaydi.":"Закрыть смену? После закрытия данные нельзя изменить без разрешения администратора.",
-// Toast / validatsiya
-"Saqlandi":"Сохранено","Qo'shildi":"Добавлено","O'chirildi":"Удалено","Smena qulflandi":"Смена заблокирована","Saqlashda xatolik":"Ошибка сохранения","Saqlashda xatolik yuz berdi":"При сохранении произошла ошибка",
-"Asosiy maydonni to'ldiring":"Заполните основное поле","Barcha maydonlarni to'ldiring":"Заполните все поля","Login va parolni to'ldiring":"Заполните логин и пароль","Sana va Neftbazani to'ldiring":"Укажите дату и нефтебазу",
-"Qiymat kiriting":"Введите значение","F.I.Sh kiriting":"Введите Ф.И.О.","Nomenklatura nomini kiriting":"Введите наименование номенклатуры","Rezervuar raqamini kiriting":"Введите номер резервуара",
-"Neftbazani tanlang (majburiy)":"Выберите нефтебазу (обязательно)","Avval smenani oching":"Сначала откройте смену","Avval hisobotni ko'rsating":"Сначала сформируйте отчёт",
-"Shaxsiy parol noto'g'ri":"Неверный личный пароль","Bunday login band":"Такой логин уже занят","Mehmon sifatida faqat ko'rish mumkin":"Гостю доступен только просмотр",
-"Hozir allaqachon ochiq smena mavjud":"Уже есть открытая смена","Bu smenaga kirish muddati tugagan":"Срок доступа к этой смене истёк","Excel fayli yuklandi":"Файл Excel загружен",
-"Bu neftbazada shunday nomenklatura allaqachon mavjud":"На этой нефтебазе такая номенклатура уже есть","Bunday tashkilot INNsi mavjud — qayta kiritish taqiqlangan":"Организация с таким ИНН уже есть — повторный ввод запрещён",
-"Bu bo'limni faqat administrator boshqaradi":"Этим разделом управляет только администратор","Bu hujjat qulflangan smenaga tegishli":"Документ относится к заблокированной смене",
-"Bu hujjat qulflangan smenaga tegishli — faqat admin ruxsat bersa o'chirish mumkin":"Документ относится к заблокированной смене — удаление возможно только с разрешения администратора",
-"Bu hujjat qulflangan smenaga tegishli — faqat admin ruxsat bersa tahrirlash mumkin":"Документ относится к заблокированной смене — редактирование возможно только с разрешения администратора",
-"Bu hujjatni o'chirishga ruxsatingiz yo'q":"У вас нет прав на удаление этого документа","Bu hujjatni tahrirlashga ruxsatingiz yo'q":"У вас нет прав на редактирование этого документа",
-"Bu hujjatni tahrirlashga ruxsatingiz yo'q (smena yopilgan)":"У вас нет прав на редактирование этого документа (смена закрыта)",
-"Faqat o'z Neftbazangizga tegishli mahsulotni o'chira olasiz":"Можно удалять только продукты своей нефтебазы","Faqat o'z Neftbazangizga tegishli mahsulotni tahrirlay olasiz":"Можно редактировать только продукты своей нефтебазы",
-"Faqat o'z Neftbazangizga tegishli rezervuar saqlashingiz mumkin":"Можно сохранять только резервуары своей нефтебазы","Faqat o'z Neftbazangizga tegishli rezervuarni o'chira olasiz":"Можно удалять только резервуары своей нефтебазы",
-"Faqat o'z Neftbazangizga tegishli rezervuarni tahrirlay olasiz":"Можно редактировать только резервуары своей нефтебазы",
-// Ma'lumotnoma bo'limlari
-"Neftbazalar":"Нефтебазы","Tashkilotlar":"Организации","Kontragentlar":"Контрагенты","Viloyatlar":"Области","Avtomobillar":"Автомобили","Pritseplar":"Прицепы","Haydovchilar":"Водители","Rezervuarlar":"Резервуары",
-"Fluxo — Smena hisoboti":"Fluxo — Отчёт по смене","Fluxo — Moddiy hisobot":"Fluxo — Материальный отчёт",
-// --- Qo'shimcha (to'liq audit): login, formalar, jurnallar, ma'lumotnomalar, sozlamalar, xabarlar ---
-"Administrator sifatida kirish":"Вход администратора","Foydalanuvchi sifatida kirish":"Вход пользователя","Login yoki parol noto'g'ri":"Неверный логин или пароль",
-"Yangi hujjat":"Новый документ","Hujjatni tahrirlash":"Редактирование документа","Yangi yozuv":"Новая запись","Yangi yozuv qo'shish":"Добавить запись",
-"Yozuvni tahrirlash":"Редактирование записи","Yangi foydalanuvchi":"Новый пользователь","Yangi foydalanuvchi qo'shish":"Добавить пользователя",
-"Foydalanuvchini tahrirlash":"Редактирование пользователя","Yangi mahsulot qo'shish":"Добавить продукт","Qator qo'shish":"Добавить строку","Yangilash":"Обновить",
-"Hujjat saqlandi":"Документ сохранён","Hujjat yangilandi":"Документ обновлён","Yozuv yangilandi":"Запись обновлена","Yangilandi":"Обновлено",
-"Boshlang'ich qoldiq yangilandi":"Начальный остаток обновлён","Band emas":"Не занято","Kamomad (Spisaniya)":"Недостача (списание)",
-"login va parol":"логин и пароль","mahsulotlar":"продукты","Rezervuarlar ro'yxati":"Список резервуаров","yozing yoki tanlang":"введите или выберите",
-"Me'yoriy yo'qotish":"Нормативные потери","Me'yoriy yo'qotish, kg":"Нормативные потери, кг","Yo'nalishlar":"Направления",
-"Tizim bo'ylab tanlov ro'yxatlari uchun asosiy manba":"Основной источник списков выбора по всей системе",
-"Tizimga kirish uchun login va parollarni shu yerdan boshqarasiz":"Здесь настраиваются логины и пароли для входа в систему",
-"Yopilgan smenalarni foydalanuvchi uchun qayta tahrirlashga ruxsat berish":"Разрешить пользователю повторное редактирование закрытых смен",
-"Nomenklatura ro'yxati shu neftbaza bo'yicha ko'rsatiladi":"Список номенклатуры отображается по выбранной нефтебазе",
-"Rezervuarlar holati va tushirib olinmagan mahsulotlar shu neftbaza bo'yicha birga ko'rsatiladi":"Состояние резервуаров и неразгруженные продукты отображаются вместе по выбранной нефтебазе",
-"Rezervuarlarga tushirib olinmagan yoki vagonlarga ortilib chiqarilmay qolgan mahsulotlar ko'rsatiladi":"Отображаются продукты, не слитые в резервуары или не отгруженные в вагоны",
-"Avval Neftbazani tanlang, so'ng ma'lumotlarni kiriting":"Сначала выберите нефтебазу, затем введите данные",
-"Barcha hujjat turlaridan tanlangan smena/sana bo'yicha yig'ma jurnal":"Сводный журнал по всем типам документов за выбранную смену/дату",
-"Ortiqcha va kamomad yozuvlari birlashtirilgan ko'rinishda":"Записи излишков и недостач в объединённом виде",
-"Filtrlarni tanlab, \"Hisobotni ko'rsatish\" tugmasini bosing":"Выберите фильтры и нажмите «Показать отчёт»",
-"Σ Nomenklatura bo'yicha sof farq":"Σ Чистая разница по номенклатуре","Jami":"Итого","ta harakat ·":"движений ·","Sana ↑":"Дата ↑",
-"Mahsulot":"Продукт","Komponent":"Компонент","Avto (kirim)":"Авто (приход)","Vagon (kirim)":"Вагон (приход)","Ishlab chiqarish (kirim)":"Производство (приход)",
-"Avto (chiqim)":"Авто (расход)","Vagon (chiqim)":"Вагон (расход)","Ishlab chiqarish (chiqim)":"Производство (расход)",
-// forma maydonlari
-"Amaliyot sanasi":"Дата операции","Smena raqami":"Номер смены","Hujjat raqami":"Номер документа","Order raqami":"Номер ордера",
-"Ishlab chiqarish hisobot №":"Производственный отчёт №","Joylashuv va nomenklatura":"Размещение и номенклатура","Yo'nalish va nomenklatura":"Направление и номенклатура",
-"Rezervuar":"Резервуар","Rezervuar №":"Резервуар №","Rezervuar hajmi":"Объём резервуара","Qurilma":"Установка","Qurilma nomi":"Наименование установки",
-"Sabab turi":"Тип причины","Boshqa":"Другое","Buzilish / sifatsizlik":"Порча / некондиция","Topshirilgan":"Сдано",
-"Yuk holati":"Состояние груза","Yo'lda":"В пути","Yetib kelgan":"Прибыл","Yetib kelgan sana":"Дата прибытия","Yo'lga chiqqan sana":"Дата отправления",
-"Jo'natilgan sana":"Дата отправки","Jo'natish joyi":"Пункт отправления","Yetkazib beruvchi":"Поставщик","Qabul qiluvchi (kontragent)":"Получатель (контрагент)",
-"Yo'nalish (manzil)":"Направление (адрес)","Viloyat":"Область","Haydovchi":"Водитель","Avtomobil raqami":"Номер автомобиля","Avto №":"Авто №",
-"TTN raqami":"Номер ТТН","TTN sanasi":"Дата ТТН","TTN №":"ТТН №","Nakladnoy raqami":"Номер накладной","Nakladnoy sanasi":"Дата накладной",
-"Vagon raqami":"Номер вагона","Vagon №":"Вагон №","Vagon Tipi":"Тип вагона","Vagon parametrlari":"Параметры вагона","Tonnaj":"Тоннаж","Tara, kg":"Тара, кг",
-"Balandlik, mm":"Высота налива, мм","Harorat, °C":"Температура, °C","Zichlik, kg/l":"Плотность, кг/л","Miqdor, litr":"Количество, л",
-"Hujjat (nakladnoy) bo'yicha":"По документу (накладной)","Fakt bo'yicha":"По факту","Fakt bo'yicha (o'lchov)":"По факту (замер)","Fakt bo'yicha (o'lchov natijasi)":"По факту (результат замера)",
-"Hujjat, kg":"По документу, кг","Fakt, kg":"Факт, кг","Farq, kg":"Разница, кг","Chegara, %":"Предел, %","Kamomad(-)/Ortiqcha(+), kg":"Недостача(-)/Излишки(+), кг",
-"Fakt netto, kg":"Нетто факт, кг","Nakladnoy netto, kg":"Нетто по накладной, кг","Nakladnoy bo'yicha netto, kg":"Нетто по накладной, кг",
-"Netto vazn, kg":"Вес нетто, кг","Netto vazn (fakt), kg":"Вес нетто (факт), кг","To'ldirilgan sana/vaqt":"Дата/время заполнения",
-"kg/l":"кг/л","Litr":"Литр","litr":"литр","Liter":"Литр",
-// ma'lumotnoma: rezervuar kalibrovkasi va boshqa bo'limlar
-"Umumiy sath, sm":"Общий уровень, см","Umumiy hajm, litr":"Общий объём, л","Mahsulot osti suvi, litr":"Подтоварная вода, л","Mahsulot osti suvi, sm":"Подтоварная вода, см",
-"Mahsulot zichligi":"Плотность продукта","Sof og'irligi, kg":"Масса нетто, кг","Mahsulot nomi":"Наименование продукта",
-"Avto raqami":"Номер автомобиля","Pritsep raqami":"Номер прицепа","Haydovchi F.I.Sh.":"Ф.И.О. водителя","Kontragent nomi":"Наименование контрагента",
-"Tashkilot nomi":"Наименование организации","Tashkilot STIR (INN)":"ИНН организации","Viloyat nomi":"Название области","Yo'nalish / manzil nomi":"Направление / адрес",
-"Me'yor, %":"Норма, %","Neftbaza nomi (masalan, Zirabod)":"Название нефтебазы (например, Zirabod)",
-"· Smena:":"· Смена:"
-};
-const CR = {"BOSH SAHIFA":"ГЛАВНАЯ","KIRIM":"ПРИХОД","CHIQIM":"РАСХОД","KIRIM-CHIQIM":"ПРИХОД-РАСХОД","AVTOTRANSPORT":"АВТОТРАНСПОРТ","VAGON":"ВАГОН","ISHLAB CHIQARISH":"ПРОИЗВОДСТВО",
-"ZAVODDAN":"С ЗАВОДА","ZAVODGA":"НА ЗАВОД","ORTIQCHA":"ИЗЛИШКИ","KAMOMAD (SPISANIYA)":"НЕДОСТАЧА (СПИСАНИЕ)","OMBOR TAFOVUTI":"СКЛАДСКАЯ РАЗНИЦА","HISOBOTLAR":"ОТЧЁТЫ",
-"MODDIY HISOBOT":"МАТЕРИАЛЬНЫЙ ОТЧЁТ","SMENA":"СМЕНА","REALIZATSIYA":"РЕАЛИЗАЦИЯ","SPRAVOCHNIKLAR":"СПРАВОЧНИКИ","ADMINISTRATOR":"АДМИНИСТРАТОР"};
-const DN = {}; for(const k in D) DN[N(k)] = D[k];
-// Dinamik matnlar uchun andozalar
-const P = [
- [/^Faol smena — (\d+)-Smena$/, "Активная смена — смена №$1"],
- [/^Siz hozir (\d+)-Smenada ishlayapsiz$/, "Вы сейчас работаете в смене №$1"],
- [/^(\d+)-Smena orqali ma'lumot kiritishingiz mumkin \(quyida\)$/, "Можно вводить данные через смену №$1 (ниже)"],
- [/^(.+) neftbazasi bo'yicha real vaqt hisob-kitobi( \(kirim − chiqim\))?$/, (m,a,b)=>"Расчёт в реальном времени по нефтебазе "+a+(b?" (приход − расход)":"")],
- [/^(\d+)-Smena$/i, "Смена №$1"],
- [/^Smena (\d+)$/i, "Смена $1"],
- [/^(\d+)-Smena ochildi$/, "Смена №$1 открыта"],
- [/^(\d+)-Smena yopildi$/, "Смена №$1 закрыта"],
- [/^(\d+)-Smenaga kirdingiz — ma'lumot kiritishni davom ettirishingiz mumkin$/, "Вы вошли в смену №$1 — можно продолжить ввод данных"],
- [/^(\d+)-Smena (\d+) daqiqaga tahrirlashga ochildi$/, "Смена №$1 открыта для редактирования на $2 мин"],
- [/^Nom yangilandi · (\d+) ta yozuvda almashtirildi$/, "Наименование обновлено · заменено записей: $1"],
- [/^Rezervuar sig'imi yetarli emas! Bo'sh joy: (.+?) l \(sig'im: (.+?) l(?:, hozirgi qoldiq: (.+?) l)?\)$/,
-   (m,a,b,c)=>"Недостаточно ёмкости резервуара! Свободно: "+a+" л (ёмкость: "+b+" л"+(c?", текущий остаток: "+c+" л":"")+")"],
- [/^Manba varaq: (.+)$/, "Исходный лист: $1"],
- [/^To'ldiring: (.+)$/, (m,a)=>"Заполните: "+a.split(', ').map(x=>DN[x]||x).join(', ')],
- [/^(.+) neftbazasi rezervuarlari$/, "Резервуары нефтебазы $1"],
- [/^Harakatlar tarixi — (.*)$/, "История движений — $1"],
-];
-const S = [
- [/(\d+)-Smena/g,"смена №$1"],[/Mas'ul:/g,"Ответственный:"],[/Ochilgan:/g,"Открыта:"],[/Yopilgan:/g,"Закрыта:"],[/Jami kirim:/g,"Итого приход:"],[/Jami chiqim:/g,"Итого расход:"],
- [/\byopilgan\b/g,"закрыта"],[/Ochiq ·/g,"Открыта ·"],[/(\d+) soat/g,"$1 ч"],[/(\d+) daqiqa/g,"$1 мин"],[/ qoldi\b/g," осталось"],[/(\d) kg\b/g,"$1 кг"],[/(\d) ta hujjat/g,"$1 док."],
- [/\bKirim:/g,"Приход:"],[/\bChiqim:/g,"Расход:"],[/· Smena:/g,"· Смена:"],[/\bDavr:/g,"Период:"]
-];
-function tr(raw){
-  const t = N(raw); if(!t || !/[A-Za-z]/.test(t)) return null;
-  if(DN[t]) return DN[t];
-  if(/^\+\s/.test(t)){ const r=DN[t.replace(/^\+\s*/,'')]; if(r) return '+ '+r; }
-  if(t.includes(' / ') && t === t.toUpperCase()){ const p=t.split(' / '); if(p.every(x=>CR[x])) return p.map(x=>CR[x]).join(' / '); }
-  if(CR[t]) return CR[t];
-  for(const [re,r] of P){ if(re.test(t)) return t.replace(re,r); }
-  if(t.includes(' — ')){ const p=t.split(' — '); if(p.some(x=>DN[x])) return p.map(x=>DN[x]||x).join(' — '); }
-  let o=t; for(const [re,r] of S) o=o.replace(re,r);
-  if(o!==t && /^[A-Z0-9]/.test(t)) o=o.charAt(0).toUpperCase()+o.slice(1);
-  return o!==t ? o : null;
-}
-const ORIG = new WeakMap(), ATTRS=['placeholder','title'];
-function doText(n){ const v=n.nodeValue; const r=tr(v); if(r==null) return;
-  if(!ORIG.has(n)) ORIG.set(n,{t:v}); const m=v.match(/^\s*/)[0], e=v.match(/\s*$/)[0]; n.nodeValue=m+r+e; }
-function doEl(el){ for(const a of ATTRS){ const v=el.getAttribute&&el.getAttribute(a); if(!v) continue; const r=tr(v); if(r==null) continue;
-  const o=ORIG.get(el)||{}; if(!o[a]) { o[a]=v; ORIG.set(el,o); } el.setAttribute(a,r); } }
-function walk(root){
-  if(root.nodeType===3){ doText(root); return; }
-  if(root.nodeType!==1 || /^(SCRIPT|STYLE|TEXTAREA)$/.test(root.tagName)) return;
-  doEl(root);
-  const w=document.createTreeWalker(root,NodeFilter.SHOW_TEXT|NodeFilter.SHOW_ELEMENT,{acceptNode:n=>n.nodeType===1&&/^(SCRIPT|STYLE|TEXTAREA)$/.test(n.tagName)?NodeFilter.FILTER_REJECT:NodeFilter.FILTER_ACCEPT});
-  let n; while((n=w.nextNode())){ n.nodeType===3?doText(n):doEl(n); }
-}
-let busy=false;
-const obs = new MutationObserver(ms=>{ if(window.APP_LANG!=='ru'||busy) return; busy=true;
-  for(const m of ms){ if(m.type==='childList') m.addedNodes.forEach(walk); else if(m.type==='attributes') doEl(m.target); } busy=false; });
-function restore(){ const w=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT|NodeFilter.SHOW_ELEMENT); let n;
-  while((n=w.nextNode())){ const o=ORIG.get(n); if(!o) continue; if(n.nodeType===3) n.nodeValue=o.t; else for(const a of ATTRS) if(o[a]) n.setAttribute(a,o[a]); ORIG.delete(n); } }
-function updBtn(){ ['langbtn','authLangBtn'].forEach(id=>{ const b=document.getElementById(id); if(b) b.textContent = window.APP_LANG==='ru' ? 'UZ' : 'RU'; }); }
-window.nbTr = tr; /* eksport (CSV) sarlavhalari uchun */
-window.setLang = function(l){
-  window.APP_LANG = l; document.documentElement.lang = l;
-  try{ localStorage.setItem('nb_lang', l); }catch(e){}
-  if(l==='ru'){ walk(document.body); } else { restore(); }   /* qayta render qilinmaydi — formadagi saqlanmagan qiymatlar yo'qolmasin */
-  updBtn();
-};
-window.toggleLang = () => setLang(window.APP_LANG==='ru' ? 'uz' : 'ru');
-obs.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:ATTRS});
-let saved='uz'; try{ saved = localStorage.getItem('nb_lang') || 'uz'; }catch(e){}
-setLang(saved);
-})();
-</script>
+<!-- Rus tili lug'ati va tarjima qatlami (T5) — alohida faylda -->
+<script src="assets/js/i18n-ru.js"></script>
 
 <!-- API adapteri: ma'lumotlar brauzer o'rniga serverdan o'qiladi/yoziladi.
      Fayl mavjud bo'lmasa prototip oldingidek mahalliy rejimda ishlaydi. -->

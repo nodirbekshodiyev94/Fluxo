@@ -39,13 +39,13 @@ Natija shunday ko'rinadi:
 
 ```
 Server: http://127.0.0.1:8000
-Testlar: 23 ta
+Testlar: 25 ta
 
 test_proto.py           o'tdi
 test_refs.py            o'tdi
 ...
 ----------------------------------------------------
-O'tdi: 23 ta, xato: 0 ta (94 soniya)
+O'tdi: 25 ta, xato: 0 ta (94 soniya)
 ```
 
 Bitta testni yuritish:
@@ -94,6 +94,8 @@ oladi, lekin buzilgan narsani darhol ko'rsatadi.
 | `test_ref_rights.py` | T2: operator spravochnikka faqat ochiq smenasi bazasida yozadi; umumiy spravochnik; tiklash faqat admin; boshqa baza mahsuloti rezervuarga biriktirilmaydi |
 | `test_norms.py` | T6: me'yorni tahrirlash, o'chirish = arxivlash, qayta kiritish, me'yorsiz hujjatda ogohlantirish, interfeys tugmalari |
 | `test_tank_measure.py` | T7: kg / litr / zichlikdan uchinchisini hisoblash, moslik (0,1%), noto'g'ri qiymatlar, formadagi "avto" maydon |
+| `test_archive.py` | T1: admin arxivni ko'radi va tiklaydi (id va bog'lanishlar saqlanadi), konfliktlar (409), operator/mehmon — 403, "Arxiv" bo'limi |
+| `test_i18n.py` | T5: barcha sahifa, forma va oynalar ikkala tilda — o'zbekchada kirill va "provodka" yo'q, ruschada tarjimasiz matn yo'q; server xabarlari va toastlar tarjimasi |
 
 ## Eslatma
 

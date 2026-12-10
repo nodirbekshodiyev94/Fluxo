@@ -12,6 +12,7 @@ import os
 from playwright.async_api import async_playwright
 
 import fixtures
+from fixtures import call
 
 HOST = os.environ.get("FLUXO_URL", "http://127.0.0.1:8000").rstrip("/")
 BASE = HOST + "/proto"
@@ -31,6 +32,18 @@ def check(name, cond, detail=""):
 async def main():
     # Sinov muhiti: o'z bazasi, mahsuloti va rezervuari
     ctx = fixtures.setup(balance_kg=50_000, norm_percent=10)
+    # Oldingi yugurishlardan qolgan shubhali test hujjatlari (TTN-CALC-*) —
+    # faqat TEST-Baza ning shu smenasida, faqat shu testniki
+    st, sh = call("GET", f"/shifts/current?depot_id={ctx['depot_id']}", ctx["token"])
+    if st == 200 and sh.get("shift_id"):
+        st, old = call("GET", f"/documents?status=pending_approval&shift_id={sh['shift_id']}&limit=200",
+                       ctx["token"])
+        for d in old if isinstance(old, list) else []:
+            if d.get("shift_id") == sh["shift_id"] and str(d.get("ttn_number") or "").startswith("TTN-CALC"):
+                call("POST", f"/documents/{d['document_id']}/approval", ctx["token"],
+                     {"decision": "rejected", "reason": "Test tozalash"})
+                call("POST", f"/documents/{d['document_id']}/cancel", ctx["token"],
+                     {"reason": "Test tozalash"})
     print(f"     muhit: {ctx['base']} / {ctx['tank']} / {ctx['product']}")
 
     async with async_playwright() as p:
@@ -89,7 +102,7 @@ async def main():
             const post = await window.apiRequest(
                 `/documents/${doc.data.document_id}/post`, {method:'POST'});
             return {line: doc.data.lines[0], status: post.status,
-                    warnings: post.data.warnings};
+                    warnings: post.data.warnings, id: doc.data.document_id};
         }""", [ctx["tank_id"], DOC_KG, FACT_KG])
         print("     ", r2["line"])
         print("      ogohlantirish:", r2["warnings"])
@@ -104,6 +117,13 @@ async def main():
               str(r2["line"]["shortage_surplus_kg"]))
         check("dalolatnoma haqida ogohlantirildi",
               any("alolatnoma" in w for w in (r2["warnings"] or [])), str(r2["warnings"]))
+        # Shubhali hujjat tasdiqqa ketgan — test o'zidan keyin tozalaydi. Avval u
+        # TEST-Baza'da qolib ketardi va admin kartochkasida boshqa testlarning
+        # bir xil raqamli hujjatlari bilan to'qnashardi.
+        if r2.get("id"):
+            call("POST", f"/documents/{r2['id']}/approval", ctx["token"],
+                 {"decision": "rejected", "reason": "Test tozalash"})
+            call("POST", f"/documents/{r2['id']}/cancel", ctx["token"], {"reason": "Test tozalash"})
 
         print("\n3. Formadagi jonli hisob")
         await pg.evaluate("window.loadDB()")

@@ -186,3 +186,28 @@ def ensure_tank_in(token, depot_id, code=None):
     elif found["status"] != "active":
         call("PATCH", f"/refs/tanks/{found['id']}", token, {"status": "active"})
     return found["id"]
+
+
+def cleanup_depot(token, depot_id):
+    """Test bazasida oldingi (yiqilgan) yugurishdan qolgan ochiq smenani yopadi.
+
+    FAQAT shu bazaning ochiq smenasidagi hujjatlarga tegadi: ro'yxat smena id
+    si bo'yicha olinadi va har bir qator yana tekshiriladi. Boshqa bazalardagi
+    (shu jumladan haqiqiy ish bazalaridagi) qoralama va tasdiq kutayotgan
+    hujjatlarga tegilmaydi. Tasdiq kutayotgan hujjat avval rad etiladi
+    (u qoralamaga qaytadi, S4), keyin bekor qilinadi.
+    """
+    st, shift = call("GET", f"/shifts/current?depot_id={depot_id}", token)
+    if st != 200 or not isinstance(shift, dict) or not shift.get("shift_id"):
+        return
+    sid = shift["shift_id"]
+    for status in ("pending_approval", "draft"):
+        st, docs = call("GET", f"/documents?status={status}&shift_id={sid}&limit=200", token)
+        for d in docs if isinstance(docs, list) else []:
+            if d.get("shift_id") != sid:
+                continue
+            if status == "pending_approval":
+                call("POST", f"/documents/{d['document_id']}/approval", token,
+                     {"decision": "rejected", "reason": "Test tozalash"})
+            call("POST", f"/documents/{d['document_id']}/cancel", token, {"reason": "Test tozalash"})
+    call("POST", f"/shifts/close?depot_id={depot_id}", token, {})

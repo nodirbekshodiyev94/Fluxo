@@ -51,13 +51,8 @@ def prepare():
     if dep is None:
         st, dep = call("POST", "/refs/depots", admin, {"name": "TEST-Oyna"})
     tank_id = fixtures.ensure_tank_in(admin, dep["id"], "TEST-OY1")
-    st, _ = call("GET", f"/shifts/current?depot_id={dep['id']}", admin)
-    if st == 200:
-        st, docs = call("GET", "/documents?status=draft", admin)
-        for d in docs if isinstance(docs, list) else []:
-            if d.get("depot_id") == dep["id"]:
-                call("POST", f"/documents/{d['document_id']}/cancel", admin, {"reason": "Test tozalash"})
-        call("POST", f"/shifts/close?depot_id={dep['id']}", admin, {})
+    # Oldingi yugurishdan qolgan smena — faqat shu bazada tozalanadi
+    fixtures.cleanup_depot(admin, dep["id"])
     st, user = call("POST", "/users", admin, {
         "full_name": "Oyna Test Operatori", "login": OP_LOGIN, "role": "operator",
         "depot_ids": [dep["id"]], "depot_id": dep["id"],

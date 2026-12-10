@@ -85,13 +85,8 @@ async def main():
     dep = ensure_depot(admin, "TEST-SmenaA")
     tank = fixtures.ensure_tank_in(admin, dep, "TEST-SA1")
     fixtures.set_balance(admin, tank, 100_000)
-    st, _ = call("GET", f"/shifts/current?depot_id={dep}", admin)
-    if st == 200:
-        # Oldingi yugurishdan qolgan qoralamalar smenani yopishga xalaqit bermasin
-        st, docs = call("GET", "/documents?status=draft", admin)
-        for d in docs if isinstance(docs, list) else []:
-            call("POST", f"/documents/{d['document_id']}/cancel", admin, {"reason": "Test tozalash"})
-        call("POST", f"/shifts/close?depot_id={dep}", admin, {})
+    # Oldingi (yiqilgan) yugurishdan qolgan smena — faqat shu bazada tozalanadi
+    fixtures.cleanup_depot(admin, dep)
 
     st, created = call("POST", "/users", admin, {
         "full_name": "Tugallanmagan Operator", "login": OP_LOGIN, "role": "operator",
@@ -142,17 +137,17 @@ async def main():
         check("'yo'lda' holati ko'rinadi", "YO'LDA" in text.upper(), text[:300])
 
         print("\n2. O'tkazma tugmasi")
-        await pg.click(f"#unfinished_card tr:has-text('{docs['oddiy']['number']}') button:has-text(\"O'tkazma\")")
+        await pg.click(f"#unfinished_card tr[data-doc-id='{docs['oddiy']['document_id']}'] button:has-text(\"O'tkazma\")")
         await pg.wait_for_timeout(1500)
         check("oddiy hujjat provodka qilindi", status_of(admin, docs["oddiy"]["document_id"]) == "posted")
         text = await pg.locator("#unfinished_card").inner_text()
         check("ro'yxatdan chiqdi", docs["oddiy"]["number"] not in text)
 
-        await pg.click(f"#unfinished_card tr:has-text('{docs['shubhali']['number']}') button:has-text(\"O'tkazma\")")
+        await pg.click(f"#unfinished_card tr[data-doc-id='{docs['shubhali']['document_id']}'] button:has-text(\"O'tkazma\")")
         await pg.wait_for_timeout(1500)
         check("shubhali hujjat tasdiqqa ketdi",
               status_of(admin, docs["shubhali"]["document_id"]) == "pending_approval")
-        row = pg.locator(f"#unfinished_card tr:has-text('{docs['shubhali']['number']}')")
+        row = pg.locator(f"#unfinished_card tr[data-doc-id='{docs['shubhali']['document_id']}']")
         row_text = await row.inner_text()
         check("holati 'Tasdiq kutmoqda'", "TASDIQ KUTMOQDA" in row_text.upper(), row_text)
         check("shubha sababi ko'rinadi", "Farq" in row_text, row_text)
@@ -173,7 +168,7 @@ async def main():
         print("\n4. 'Ochish' tahrirlash formasini to'ldirib ochadi")
         await pg.evaluate("navigate('/')")
         await pg.wait_for_timeout(800)
-        await pg.click(f"#unfinished_card tr:has-text('{docs['yolda']['number']}') button:has-text('Ochish')")
+        await pg.click(f"#unfinished_card tr[data-doc-id='{docs['yolda']['document_id']}'] button:has-text('Ochish')")
         await pg.wait_for_timeout(800)
         ttn_val = await pg.evaluate("(document.getElementById('f_prihodAvto_ttn')||{}).value")
         check("forma hujjat ma'lumoti bilan ochildi", ttn_val == f"TTN-YO-{SUF}", str(ttn_val))
@@ -188,9 +183,11 @@ async def main():
         ap.on("pageerror", lambda e: errs.append(str(e)))
         ap.on("dialog", lambda d: asyncio.ensure_future(on_dialog(d)))
         await login(ap, "Administrator", "admin1", "Admin12345")
-        await wait_for(ap, f"#unfinished_card tr:has-text('{docs['shubhali']['number']}')")
-        arow = ap.locator(f"#unfinished_card tr:has-text('{docs['shubhali']['number']}')")
-        check("administrator tasdiq kutayotganni ko'radi", await arow.count() == 1)
+        await wait_for(ap, f"#unfinished_card tr[data-doc-id='{docs['shubhali']['document_id']}']")
+        arow = ap.locator(f"#unfinished_card tr[data-doc-id='{docs['shubhali']['document_id']}']")
+        # Qator hujjat id si bo'yicha topiladi: raqam (masalan, KR-AV-261210-002)
+        # boshqa bazadagi tasdiq kutayotgan hujjatda ham bo'lishi mumkin
+        check("administrator tasdiq kutayotganni ko'radi", await arow.count() == 1, str(await arow.count()))
         prompt_answer["text"] = "Qayta o'lchandi, to'g'ri"
         await arow.locator("button:has-text('Tasdiqlash')").click()
         await ap.wait_for_timeout(1500)

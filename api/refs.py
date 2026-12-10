@@ -24,6 +24,17 @@ from database import get_session
 from doc_spec import MeasurementError, solve_mass_volume_density
 from ref_rights import (check_record_depot, check_restore, product_for_depot,
                         target_depot, writer_depot)
+from archive import restore_conflict
+
+
+def sees_archive(user: CurrentUser, include_archived: bool) -> bool:
+    """Arxivdagi yozuvlarni faqat administrator ko'radi (T1).
+
+    Admin uchun standart — arxiv ham qaytadi (adapter arxivdagini nom
+    bo'yicha qaytarish uchun shunga tayanadi). Operator va mehmonga arxiv
+    hech qachon qaytarilmaydi, parametr bo'lsa ham.
+    """
+    return user.role == "admin" and include_archived
 from models import (AuditLog, Counterparty, Depot, LookupValue, LossNorm, Product,
                     Tank, TankCalibration, MovementLedger,)
 
@@ -67,9 +78,13 @@ class ProductOut(BaseModel):
 
 
 @router.get("/products", response_model=list[ProductOut])
-async def list_products(session: AsyncSession = Depends(get_session),
+async def list_products(include_archived: bool = True,
+                        session: AsyncSession = Depends(get_session),
                         user: CurrentUser = Depends(get_current_user)):
-    rows = (await session.scalars(select(Product).order_by(Product.name))).all()
+    stmt = select(Product).order_by(Product.name)
+    if not sees_archive(user, include_archived):
+        stmt = stmt.where(Product.is_active)
+    rows = (await session.scalars(stmt)).all()
     return [ProductOut(id=p.id, code_1c=p.code_1c, name=p.name, density=p.density,
                        depot_id=p.depot_id, is_active=p.is_active) for p in rows]
 
@@ -118,6 +133,8 @@ async def update_product(product_id: int, data: ProductPatch,
                 data.depot_id = await target_depot(session, admin, data.depot_id)
             if data.is_active is not None:
                 check_restore(admin, product.is_active, data.is_active)
+                if data.is_active and not product.is_active:
+                    await restore_conflict(session, "products", product)
             changes = {}
             if data.name is not None and data.name.strip() != product.name:
                 changes["name"] = {"old": product.name, "new": data.name.strip()}
@@ -180,10 +197,13 @@ def check_kind(kind: str | None) -> None:
 
 @router.get("/counterparties", response_model=list[CounterpartyOut])
 async def list_counterparties(kind: str | None = None,
+                              include_archived: bool = True,
                               session: AsyncSession = Depends(get_session),
                               user: CurrentUser = Depends(get_current_user)):
     check_kind(kind)
     stmt = select(Counterparty).order_by(Counterparty.name)
+    if not sees_archive(user, include_archived):
+        stmt = stmt.where(Counterparty.is_active)
     if kind:
         stmt = stmt.where(Counterparty.kind == kind)
     rows = (await session.scalars(stmt)).all()
@@ -236,6 +256,8 @@ async def update_counterparty(counterparty_id: int, data: CounterpartyPatch,
             # kontragent "o'chirilgach" keyingi yuklashda qaytib chiqardi.
             if data.is_active is not None and data.is_active != item.is_active:
                 check_restore(admin, item.is_active, data.is_active)
+                if data.is_active:
+                    await restore_conflict(session, "counterparties", item)
                 changes["is_active"] = {"old": item.is_active, "new": data.is_active}
                 item.is_active = data.is_active
             if changes:
@@ -353,10 +375,15 @@ async def tank_row_out(session: AsyncSession, tank: Tank) -> TankRefOut:
 
 @router.get("/tanks", response_model=list[TankRefOut])
 async def list_tanks(depot_id: int | None = None,
+                     include_archived: bool = True,
                      session: AsyncSession = Depends(get_session),
                      user: CurrentUser = Depends(get_current_user)):
-    """Rezervuarlar ro'yxati: har birida kalibrovka jadvali bor-yo'qligi ko'rinadi."""
+    """Rezervuarlar ro'yxati: har birida kalibrovka jadvali bor-yo'qligi ko'rinadi.
+
+    Hisobdan chiqarilgan (arxivdagi) rezervuarlar faqat administratorga."""
     stmt = apply_depot_filter(select(Tank), Tank.depot_id, user, depot_id)
+    if not sees_archive(user, include_archived):
+        stmt = stmt.where(Tank.status != "decommissioned")
     tanks = (await session.scalars(stmt.order_by(Tank.code))).all()
     return [await tank_row_out(session, t) for t in tanks]
 
@@ -405,6 +432,8 @@ async def update_tank(tank_id: int, data: TankPatch,
                 # Hisobdan chiqarilgan rezervuarni qaytarish — arxivdan tiklash (S2)
                 check_restore(admin, tank.status != "decommissioned",
                               data.status != "decommissioned")
+                if tank.status == "decommissioned" and data.status != "decommissioned":
+                    await restore_conflict(session, "tanks", tank)
 
             changes = {}
             if data.capacity_l is not None and data.capacity_l != tank.capacity_l:
@@ -669,9 +698,13 @@ def _depot_code(name: str, taken: set[str]) -> str:
 
 
 @router.get("/depots", response_model=list[DepotOut])
-async def list_depots(session: AsyncSession = Depends(get_session),
+async def list_depots(include_archived: bool = True,
+                      session: AsyncSession = Depends(get_session),
                       user: CurrentUser = Depends(get_current_user)):
-    rows = (await session.scalars(select(Depot).order_by(Depot.name))).all()
+    stmt = select(Depot).order_by(Depot.name)
+    if not sees_archive(user, include_archived):
+        stmt = stmt.where(Depot.is_active)
+    rows = (await session.scalars(stmt)).all()
     return [DepotOut(id=d.id, code=d.code, name=d.name, is_active=d.is_active) for d in rows]
 
 
@@ -733,6 +766,8 @@ async def update_depot(depot_id: int, data: DepotPatch,
                         raise HTTPException(
                             409, f"{depot.name} bazasida {active_tanks} ta faol rezervuar bor. "
                                  f"Avval ularni arxivga oling")
+                else:
+                    await restore_conflict(session, "depots", depot)   # T1
                 changes["is_active"] = {"old": depot.is_active, "new": data.is_active}
                 depot.is_active = data.is_active
 
@@ -782,7 +817,7 @@ async def list_loss_norms(depot_id: int | None = None,
     stmt = apply_depot_filter(
         select(LossNorm, Product.name).join(Product, Product.id == LossNorm.product_id),
         LossNorm.depot_id, user, depot_id)
-    if not include_archived:
+    if not sees_archive(user, include_archived):
         stmt = stmt.where(LossNorm.is_active)
     rows = (await session.execute(stmt.order_by(Product.name))).all()
     return [norm_out(r.LossNorm, r.name) for r in rows]
@@ -898,7 +933,9 @@ def check_lookup_kind(kind: str | None) -> None:
 async def list_lookups(kind: str | None = None,
                        session: AsyncSession = Depends(get_session),
                        user: CurrentUser = Depends(get_current_user)):
-    """Forma tanlovlari uchun ro'yxatlar. `kind` berilmasa — hammasi."""
+    """Forma tanlovlari uchun ro'yxatlar (faqat faollari). `kind` berilmasa — hammasi.
+
+    Arxivdagi qiymatlar — GET /archive?kind=lookups (faqat administrator)."""
     check_lookup_kind(kind)
     stmt = select(LookupValue).where(LookupValue.is_active).order_by(
         LookupValue.kind, LookupValue.value)

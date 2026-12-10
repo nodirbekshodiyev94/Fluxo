@@ -29,7 +29,10 @@ def db_error_text(error: DBAPIError) -> str:
     if getattr(original, "sqlstate", None) == "23505":          # UNIQUE buzildi
         table = getattr(original, "table_name", None)
         return UNIQUE_MESSAGES.get(table, "Bunday yozuv allaqachon mavjud")
-    return getattr(original, "message", None) or str(error.orig)
+    text = getattr(original, "message", None) or str(error.orig)
+    # Baza triggeri "provodka" deydi; interfeys atamasi — "o'tkazma" (T5).
+    # Trigger matnini o'zgartirish migratsiya talab qilardi — shu yerda almashtiramiz.
+    return text.replace("provodka", "o'tkazma")
 
 
 def depot_scope(user) -> tuple[int, ...] | None:

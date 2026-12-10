@@ -43,18 +43,8 @@ def ensure_depot(token, name):
 
 
 def clean_depot(admin, dep):
-    """Oldingi yugurishdan qolgan ochiq smena va tugallanmagan hujjatlarni yopadi."""
-    st, _ = call("GET", f"/shifts/current?depot_id={dep}", admin)
-    if st != 200:
-        return
-    for status in ("pending_approval", "draft"):
-        st, docs = call("GET", f"/documents?status={status}&limit=200", admin)
-        for d in docs if isinstance(docs, list) else []:
-            if status == "pending_approval":
-                call("POST", f"/documents/{d['document_id']}/approval", admin,
-                     {"decision": "rejected", "reason": "Test tozalash"})
-            call("POST", f"/documents/{d['document_id']}/cancel", admin, {"reason": "Test tozalash"})
-    call("POST", f"/shifts/close?depot_id={dep}", admin, {})
+    """Oldingi yugurishdan qolgan ochiq smena — faqat shu bazada (fixtures.cleanup_depot)."""
+    fixtures.cleanup_depot(admin, dep)
 
 
 def operator(admin, name, deps):

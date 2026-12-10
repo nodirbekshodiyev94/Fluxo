@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth import CurrentUser, get_current_user, hash_password, require_admin, verify_password
 from common import db_error_text
+from archive import restore_conflict
 from database import get_session
 from models import AuditLog, Depot, Role, User
 
@@ -303,6 +304,11 @@ async def update_user(user_id: int, data: UserPatch,
                 depot_ids = await check_depots(session, data.depot_ids)
                 await set_user_depots(session, user.id, depot_ids)
                 changes["depot_ids"] = depot_ids
+
+            # T1: arxivdan qaytarilayotgan foydalanuvchining bazalari faol bo'lishi kerak
+            # (bazalar shu so'rovda o'zgargan bo'lsa — yangilari tekshiriladi)
+            if changes.get("is_active", {}).get("new") is True:
+                await restore_conflict(session, "users", user)
                 if user.depot_id not in depot_ids:
                     user.depot_id = depot_ids[0] if depot_ids else None
 

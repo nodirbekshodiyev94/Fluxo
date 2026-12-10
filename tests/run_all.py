@@ -45,6 +45,8 @@ ORDER = [
     "test_ref_rights.py",     # T2: operator spravochnikka faqat smena bazasida yozadi
     "test_norms.py",          # T6: me'yorni tahrirlash va o'chirish (arxivlash)
     "test_tank_measure.py",   # T7: kg / litr / zichlik avtohisobi va mosligi
+    "test_archive.py",        # T1: arxivni ko'rish va tiklash, konfliktlar, huquqlar
+    "test_i18n.py",           # T5: ikkala tilda aralash matn yo'q, server xabarlari tarjimasi
 ]
 
 

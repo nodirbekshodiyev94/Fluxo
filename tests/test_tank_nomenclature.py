@@ -77,13 +77,8 @@ def receipt(tank_id, ttn, **extra):
 
 
 def close_leftovers(admin, depot_id):
-    st, _ = call("GET", f"/shifts/current?depot_id={depot_id}", admin)
-    if st == 200:
-        st, docs = call("GET", "/documents?status=draft", admin)
-        for d in docs if isinstance(docs, list) else []:
-            if d.get("depot_id") == depot_id:
-                call("POST", f"/documents/{d['document_id']}/cancel", admin, {"reason": "Test tozalash"})
-        call("POST", f"/shifts/close?depot_id={depot_id}", admin, {})
+    """Oldingi yugurishdan qolgan ochiq smena — faqat shu bazada (fixtures.cleanup_depot)."""
+    fixtures.cleanup_depot(admin, depot_id)
 
 
 ctx = fixtures.setup()
